@@ -12,6 +12,11 @@ describe('chatbot agent config', () => {
     expect(normalizeAgentConfig({})).toEqual(DEFAULT_AGENT_CONFIG);
   });
 
+  test('does not replace malformed saved restrictions with all tools', () => {
+    expect(() => normalizeAgentConfig({ enabledTools: [] })).toThrow();
+    expect(() => normalizeAgentConfig([])).toThrow();
+  });
+
   test('rejects unknown tools and invalid retrieval limits', () => {
     expect(
       agentConfigSchema.safeParse({

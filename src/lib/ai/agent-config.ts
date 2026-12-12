@@ -72,26 +72,26 @@ export const DEFAULT_AGENT_CONFIG: AgentConfig = {
 };
 
 export function normalizeAgentConfig(value: unknown): AgentConfig {
-  const parsed = agentConfigSchema.safeParse(value);
-  if (parsed.success) {
-    const config = parsed.data;
-    return {
-      ...config,
-      routingInstructions:
-        config.routingInstructions === LEGACY_DEFAULT_AGENT_CONFIG.routingInstructions
-          ? DEFAULT_AGENT_CONFIG.routingInstructions
-          : config.routingInstructions,
-      inputSafetyInstructions:
-        config.inputSafetyInstructions === LEGACY_DEFAULT_AGENT_CONFIG.inputSafetyInstructions
-          ? DEFAULT_AGENT_CONFIG.inputSafetyInstructions
-          : config.inputSafetyInstructions,
-      outputSafetyInstructions:
-        config.outputSafetyInstructions === LEGACY_DEFAULT_AGENT_CONFIG.outputSafetyInstructions
-          ? DEFAULT_AGENT_CONFIG.outputSafetyInstructions
-          : config.outputSafetyInstructions,
-    };
+  // Older rows use the database default of an empty JSON object.
+  if (value && typeof value === 'object' && !Array.isArray(value) && !Object.keys(value).length) {
+    return DEFAULT_AGENT_CONFIG;
   }
-  return DEFAULT_AGENT_CONFIG;
+  const config = agentConfigSchema.parse(value);
+  return {
+    ...config,
+    routingInstructions:
+      config.routingInstructions === LEGACY_DEFAULT_AGENT_CONFIG.routingInstructions
+        ? DEFAULT_AGENT_CONFIG.routingInstructions
+        : config.routingInstructions,
+    inputSafetyInstructions:
+      config.inputSafetyInstructions === LEGACY_DEFAULT_AGENT_CONFIG.inputSafetyInstructions
+        ? DEFAULT_AGENT_CONFIG.inputSafetyInstructions
+        : config.inputSafetyInstructions,
+    outputSafetyInstructions:
+      config.outputSafetyInstructions === LEGACY_DEFAULT_AGENT_CONFIG.outputSafetyInstructions
+        ? DEFAULT_AGENT_CONFIG.outputSafetyInstructions
+        : config.outputSafetyInstructions,
+  };
 }
 
 const LEGACY_DEFAULT_AGENT_CONFIG = {

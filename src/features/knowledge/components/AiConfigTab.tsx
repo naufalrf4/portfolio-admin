@@ -23,24 +23,6 @@ import { LlmSlotCard, type LlmSlotValue } from './LlmSlotCard';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { readLlmConfigResponse } from './llm-config-response';
 
-interface LlmConfigResponse {
-  mainProvider: LlmProvider;
-  mainBaseUrl: string;
-  mainApiKeySet: boolean;
-  mainModel: string;
-  fallbackProvider: LlmProvider | null;
-  fallbackBaseUrl: string;
-  fallbackApiKeySet: boolean;
-  fallbackModel: string;
-  embeddingProvider: LlmProvider;
-  embeddingBaseUrl: string;
-  embeddingApiKeySet: boolean;
-  embeddingModel: string;
-  embeddingDimension: number;
-  typesafeApiKeySet: boolean;
-  agentConfig: AgentConfig;
-}
-
 const emptySlot = (provider: LlmProvider, model: string): LlmSlotValue => ({
   provider,
   baseUrl: DEFAULT_BASE_URL[provider],
@@ -83,7 +65,7 @@ export function AiConfigTab() {
       try {
         const res = await fetch('/api/v1/admin/llm-config');
         const payload = await res.json();
-        const d = readLlmConfigResponse<LlmConfigResponse>(res.ok, res.status, payload);
+        const d = readLlmConfigResponse(res.ok, res.status, payload);
         if (!active) return;
         setConfigLoaded(true);
         if (!d) return;
@@ -114,7 +96,7 @@ export function AiConfigTab() {
         }
         setEmbeddingDimension(d.embeddingDimension);
         setTypesafeApiKeySet(d.typesafeApiKeySet);
-        setAgentConfig(d.agentConfig ?? DEFAULT_AGENT_CONFIG);
+        setAgentConfig(d.agentConfig);
       } catch {
         if (active) setConfigLoadError('Could not load saved AI settings. Reload this page before saving.');
       } finally {
