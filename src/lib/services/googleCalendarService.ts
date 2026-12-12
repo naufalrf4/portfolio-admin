@@ -28,6 +28,28 @@ type BookingCalendarEventInput = {
   settings: BookingSettings;
 };
 
+type CalendarEventMeetData = {
+  hangoutLink?: string | null;
+  conferenceData?: {
+    entryPoints?: Array<{
+      entryPointType?: string | null;
+      uri?: string | null;
+    }> | null;
+  } | null;
+};
+
+export function getMeetUrl(event: CalendarEventMeetData): string | null {
+  if (event.hangoutLink) {
+    return event.hangoutLink;
+  }
+
+  return (
+    event.conferenceData?.entryPoints?.find(
+      (entryPoint) => entryPoint.entryPointType === 'video' && entryPoint.uri
+    )?.uri ?? null
+  );
+}
+
 export type BookingCalendarEventResult = {
   eventId: string;
   calendarUrl: string | null;
@@ -333,7 +355,7 @@ export const googleCalendarService = {
     return {
       eventId: response.data.id || booking.id,
       calendarUrl: response.data.htmlLink || null,
-      meetUrl: response.data.hangoutLink || null,
+      meetUrl: getMeetUrl(response.data),
     } satisfies BookingCalendarEventResult;
   },
 
