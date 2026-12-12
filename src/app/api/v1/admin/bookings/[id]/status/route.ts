@@ -19,6 +19,7 @@ import { bookingSettingsService } from '@/lib/api/handlers/booking-settings.serv
 import { notificationService } from '@/lib/services/notificationService';
 import { logger } from '@/lib/utils/logger';
 import { formatJakartaDateKeyLabel } from '@/lib/utils/date';
+import { canApplyBookingStatus } from '@/lib/api/handlers/booking-status-policy';
 
 const updateBookingStatusSchema = z.object({
   status: z.enum(['CONFIRMED', 'CANCELLED', 'COMPLETED']),
@@ -57,16 +58,21 @@ export async function PUT(request: NextRequest, context: RouteContext) {
         return errorResponse('Booking not found', 404);
       }
 
+      const slot = bookingResult.bookingSlot;
+      if (!canApplyBookingStatus(parsed.data.status, Boolean(slot))) {
+        return errorResponse('Booking has no available slot', 409, 'BOOKING_SLOT_MISSING');
+      }
+
       const now = new Date().toISOString();
       const metadata = readBookingMetadata(bookingResult.metadata);
       const bookingSettings = await bookingSettingsService.getInternal();
       let calendarEvent: Awaited<ReturnType<typeof googleCalendarService.createBookingEvent>> =
         null;
 
-      if (parsed.data.status === 'CONFIRMED' && bookingResult.bookingSlot) {
+      if (parsed.data.status === 'CONFIRMED' && slot) {
         calendarEvent = await googleCalendarService.createBookingEvent({
           booking: bookingResult,
-          slot: bookingResult.bookingSlot,
+          slot,
           message: parsed.data.message,
           settings: bookingSettings,
         });
@@ -101,12 +107,10 @@ export async function PUT(request: NextRequest, context: RouteContext) {
         .where(eq(bookings.id, id))
         .returning();
 
-      const slot = bookingResult.bookingSlot!;
-
-      const dateFormatted = formatJakartaDateKeyLabel(slot.date);
+      const dateFormatted = slot ? formatJakartaDateKeyLabel(slot.date) : '';
 
       try {
-        if (parsed.data.status === 'CONFIRMED') {
+        if (parsed.data.status === 'CONFIRMED' && slot) {
           await emailService.sendBookingConfirmed(updated.email, {
             bookingId: updated.id,
             name: updated.name,
@@ -118,7 +122,7 @@ export async function PUT(request: NextRequest, context: RouteContext) {
             meetUrl: calendarEvent?.meetUrl ?? null,
             status: 'confirmed',
           });
-        } else if (parsed.data.status === 'CANCELLED') {
+        } else if (parsed.data.status === 'CANCELLED' && slot) {
           await emailService.sendBookingRejected(updated.email, {
             bookingId: updated.id,
             name: updated.name,
@@ -137,8 +141,8 @@ export async function PUT(request: NextRequest, context: RouteContext) {
         name: updated.name,
         previousStatus: bookingResult.status,
         status: updated.status,
-        date: slot.date,
-        time: slot.time,
+        date: slot?.date ?? null,
+        time: slot?.time ?? null,
       });
 
       return successResponse(
@@ -146,7 +150,7 @@ export async function PUT(request: NextRequest, context: RouteContext) {
           id: updated.id,
           status: updated.status,
           date: dateFormatted,
-          time: slot.time,
+          time: slot?.time ?? '',
           googleCalendarUrl: calendarEvent?.calendarUrl ?? null,
           googleMeetUrl: calendarEvent?.meetUrl ?? null,
         },
