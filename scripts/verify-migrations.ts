@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import postgres from 'postgres';
 import { withMigrationLockTimeout } from './migration-connection';
+import { managedOwnership, printOwnershipPlan } from './managed-ownership';
 import { runtimeRoles, verifyLogins, verifyTableAccess } from './runtime-roles';
 
 // Compares the drizzle journal on disk against drizzle.__drizzle_migrations in
@@ -33,11 +34,12 @@ const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as Journal;
 const sql = postgres(withMigrationLockTimeout(databaseUrl), { max: 1, onnotice: () => {} });
 const preflight = process.argv.includes('--preflight');
 const isolatedRestore = process.argv.includes('--isolated-restore');
+const ownershipPlan = process.argv.includes('--ownership-plan');
 
 try {
   const roles = runtimeRoles();
   await sql.begin('read only', async (tx) => {
-    await verifyLogins(tx, roles);
+    const migration = await verifyLogins(tx, roles, ownershipPlan);
     const [state] = await tx`
       SELECT to_regclass('drizzle.__drizzle_migrations') IS NOT NULL AS journal,
              to_regclass('public.rag_source_revisions') IS NOT NULL AS registry,
@@ -52,7 +54,7 @@ try {
           SELECT created_at, hash FROM drizzle.__drizzle_migrations ORDER BY created_at
         `
       : [];
-    console.log(`Migrations applied: ${applied.length}/${journal.entries.length}`);
+    console.error(`Migrations applied: ${applied.length}/${journal.entries.length}`);
     if (applied.length > journal.entries.length) throw new Error('Database is ahead of this checkout.');
     for (const [index, row] of applied.entries()) {
       const entry = journal.entries[index];
@@ -70,6 +72,9 @@ try {
     if (state.registry !== (applied.length > 25)) {
       throw new Error('Revision registry and 0025 journal entry disagree.');
     }
+    const last = journal.entries[applied.length - 1]?.idx ?? -1;
+    if (ownershipPlan) return printOwnershipPlan(tx, migration, last);
+    if (last >= 18) await managedOwnership(tx, last, migration);
     if (preflight) return;
     if (applied.length < journal.entries.length) {
       throw new Error(`Pending migrations starting at ${journal.entries[applied.length]?.tag}. Run db:migrate.`);
@@ -92,7 +97,7 @@ try {
       await verifyTableAccess(tx, kind, roles[kind]);
     }
   });
-  console.log(preflight ? 'Migration preflight passed' : 'db:verify ok: Admin and RAG runtime privileges verified');
+  if (!ownershipPlan) console.log(preflight ? 'Migration preflight passed' : 'db:verify ok: Admin and RAG runtime privileges verified');
 } catch (error) {
   console.error('db:verify FAILED:', error instanceof Error ? error.message : 'Database verification failed');
   process.exitCode = 1;

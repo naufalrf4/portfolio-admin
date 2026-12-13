@@ -14,6 +14,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate --config=scripts/drizzle-migrate.config.ts",
     "db:preflight": "bun run scripts/verify-migrations.ts --preflight",
+    "db:ownership-plan": "bun run scripts/verify-migrations.ts --ownership-plan",
     "db:role-plan": "bun run scripts/runtime-roles.ts",
     "db:test-roles": "bash scripts/test-runtime-roles.sh",
     "db:verify": "bun run scripts/verify-migrations.ts",

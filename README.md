@@ -45,7 +45,7 @@ ORDER BY activity.xact_start;
 
 Let old transactions finish and repeat the [preflight](#permission-gate-for-upgrades-and-restores) before running `bun run db:migrate`. On timeout or SIGTERM, hold the rollout, confirm the migrator session has ended and rerun preflight before retrying.
 
-On every target including staging, inspect `SELECT created_at, hash FROM drizzle.__drizzle_migrations WHERE created_at = 1797146586121` if the journal exists. Both checks compare the stored digest with SHA-256 of the packaged `0025` file. Earlier drafts include hashes starting with `7127eb83`, `5888de72`, `5b662059` and `f1746ab9`. A mismatch or a registry without the corresponding journal entry blocks rollout. Drizzle skips recorded migrations. Replacing triggers in `0027` cannot undo a bad backfill. Preserve the copy, compare affected watermarks with source history, retained events and RAG documents, then request a reviewed forward repair. Never rewrite the journal or lower revisions automatically.
+On every target including staging, `SELECT created_at, hash FROM drizzle.__drizzle_migrations WHERE created_at = 1797146586121` shows the recorded digest if the journal exists. `db:preflight` and `db:verify` compare it with SHA-256 of the packaged `0025` file. Earlier drafts include hashes starting with `7127eb83`, `5888de72`, `5b662059` and `f1746ab9`. A mismatch or a registry without the corresponding journal entry blocks rollout. Drizzle skips recorded migrations. Replacing triggers in `0027` cannot undo a bad backfill. Preserve the copy, compare affected watermarks with source history, retained events and RAG documents, then request a reviewed forward repair. Never rewrite the journal or lower revisions automatically.
 
 To test backfill on a disposable loopback copy at `0024` whose name contains `test`, run `psql -X "$TEST_DATABASE_URL" -f scripts/test-migration-0025.sql`. The probe runs the actual migration against valid and invalid timestamps and rolls back its changes.
 
@@ -61,17 +61,27 @@ Use three direct PostgreSQL logins without elevated attributes or role membershi
 
 Inventory existing owners and [effective privileges](https://www.postgresql.org/docs/current/functions-info.html#FUNCTIONS-INFO-ACCESS-TABLE) before changing any grants. Scope ownership transfers to reviewed application objects. Avoid blanket ownership transfers, broad default privileges and grant options. Review any PUBLIC CREATE grant on older databases. Neither runtime may own managed objects or create objects in the application schemas. Keep the database and secret store unchanged until the owner authorizes the plan.
 
-Use the migration login for `TARGET_DB`. Set the three role names in the migrator environment. Use simple lower-case login names. `db:role-plan` prints a [grant](https://www.postgresql.org/docs/current/ddl-priv.html) proposal offline. No command below provisions roles or executes the proposed SQL.
+#### Handoff from one shared owner at 0018
+
+First confirm the actual journal and ownership on a restored copy. An image tag cannot establish the database state. Have the DBA provision three distinct LOGIN roles with independent credentials and no memberships, SUPERUSER, CREATEDB, CREATEROLE, REPLICATION or BYPASSRLS. Give the migration role CONNECT and CREATE on this database and USAGE and CREATE on public. Restrict access to the maintenance network. Keep runtime logins disconnected. Changing the database owner or disabling a provider-managed account requires a separate decision.
+
+Use the candidate migrator with an approved inventory connection that can read the journal. Set `LEGACY_ROLE` to the inventoried object owner. Both plans only print SQL. Never pipe the output directly to a database.
 
 ```sh
 set -eu
 : "${MIGRATION_ROLE:?migration login required}" "${ADMIN_APP_ROLE:?Admin login required}" "${RAG_APP_ROLE:?RAG login required}"
 export MIGRATION_ROLE ADMIN_APP_ROLE RAG_APP_ROLE
-DATABASE_URL="$TARGET_DB" bun run db:preflight
+umask 077
+LEGACY_ROLE="${LEGACY_ROLE:?existing owner required}" DATABASE_URL="${INVENTORY_DB:?inventory connection required}" bun run db:ownership-plan > ownership.sql
 bun run db:role-plan > reviewed-grants.sql
 ```
 
-Run preflight **before** RAG bootstrap and `db:migrate`. Neither raw command checks roles. With services still stopped after migration, have the owner apply the approved grants in one transaction. The first cutover needs this separate step for newly created tables. Keep the network closed while granting CONNECT to the two runtimes. Run `DATABASE_URL="$TARGET_DB" bun run db:verify` and the two login probes below before startup. Require verification through `0027` and the message `Admin and RAG runtime privileges verified`. Stop on any error. Changes to runtime queries may require an explicit update to the table list in `scripts/runtime-roles.ts`.
+The read-only inventory requires exactly the journal prefix through `0018` and a single owner of the 36 managed objects plus the journal sequence. It proposes [schema](https://www.postgresql.org/docs/17/sql-alterschema.html), [type](https://www.postgresql.org/docs/17/sql-altertype.html) and [table](https://www.postgresql.org/docs/17/sql-altertable.html) ownership changes. The serial sequence follows the journal table. Database ownership, the public schema, pgvector, dormant Prisma objects and unrelated tables stay unchanged. Stop on mixed ownership or a different baseline and review a target-specific plan. Skip ownership transfer on a fresh database or a restore already owned by the migrator.
+
+1. After approval, stop writers, dispatch and old sessions. Recheck the inventory against the approved plan. Have the DBA apply `ownership.sql` in one transaction with `psql -X -v ON_ERROR_STOP=1 --single-transaction -f ownership.sql` against the approved target. The DBA must have authority to transfer these objects. No role memberships are needed by either runtime. Prevent old service credentials from reconnecting.
+2. Use the migration login for `TARGET_DB`. Run `DATABASE_URL="$TARGET_DB" bun run db:preflight` **before** RAG bootstrap and `db:migrate`. From `0018` onward, preflight and verification check ownership of the objects expected at that journal version. The bootstrap and migration commands alone do not perform those checks.
+3. With clients still stopped, apply the reviewed [grant](https://www.postgresql.org/docs/current/ddl-priv.html) proposal as the migration owner in a separate transaction after migration. Newly created tables must exist by this point. For an isolated restore, follow the additional ACL replay and isolation checks below. Grant CONNECT to both runtime logins while the network remains restricted.
+4. Run `DATABASE_URL="$TARGET_DB" bun run db:verify` and the two login probes below before startup. Require verification through `0027` and the message `Admin and RAG runtime privileges verified`. Stop on any error. Future runtime queries may need a reviewed change to `scripts/runtime-roles.ts`.
 
 `bun run db:test-roles` starts and removes a private loopback PostgreSQL cluster. It needs local PostgreSQL binaries, pgvector, Bun and OpenSSL. It tests real password logins, legacy source writes, pgvector DML, denied operations, incorrect roles and grants, a draft digest and phased restore with ACL replay.
 

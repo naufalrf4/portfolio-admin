@@ -5,12 +5,19 @@ cd "$(dirname "$0")/.."
 unset PGHOST PGUSER PGDATABASE PGSERVICE PGSERVICEFILE PGOPTIONS PGHOSTADDR PGPASSWORD PGPASSFILE
 work="$(mktemp -d /tmp/admin-role-test.XXXXXXXX)"
 trap 'if [ -f "$work/data/postmaster.pid" ]; then pg_ctl -D "$work/data" -m fast -w stop; fi; rm -rf -- "$work"' EXIT
-PGPORT="$(bun -e 'const s = Bun.listen({hostname:"127.0.0.1", port:0, socket:{data(){}}}); console.log(s.port);s.stop()')"
 export PGPORT
 export LC_ALL=C
 export PGHOST="$work" PGUSER=fixture_dba PGDATABASE=postgres
 initdb -U "$PGUSER" --auth-local=trust --auth-host=scram-sha-256 -D "$work/data" >/dev/null
-pg_ctl -D "$work/data" -o "-k $work -h 127.0.0.1 -p $PGPORT" -l "$work/postgres.log" -w start
+for attempt in 1 2 3; do
+  PGPORT="$(bun -e 'const s = Bun.listen({hostname:"127.0.0.1", port:0, socket:{data(){}}}); console.log(s.port);s.stop()')"
+  log="$work/postgres-$attempt.log"
+  if pg_ctl -D "$work/data" -o "-k $work -h 127.0.0.1 -p $PGPORT" -l "$log" -w start; then break; fi
+  if [ "$attempt" = 3 ] || ! grep -Fq 'Address already in use' "$log"; then
+    cat "$log" >&2
+    exit 1
+  fi
+done
 export MIGRATION_ROLE=fixture_owner ADMIN_APP_ROLE=fixture_admin RAG_APP_ROLE=fixture_rag
 owner_key="$(openssl rand -hex 24)"
 admin_key="$(openssl rand -hex 24)"
@@ -108,6 +115,16 @@ owner_sql -c 'GRANT INSERT ON rag.chunks TO fixture_rag'
 owner_sql -c 'GRANT CREATE ON SCHEMA public TO fixture_rag'
 must_fail 'Missing or overprivileged' bun run db:preflight
 owner_sql -c 'REVOKE CREATE ON SCHEMA public FROM fixture_rag'
+dba_sql -c 'GRANT USAGE ON SCHEMA rag TO fixture_rag WITH GRANT OPTION'
+must_fail 'Missing or overprivileged' bun run db:verify
+dba_sql -c 'REVOKE GRANT OPTION FOR USAGE ON SCHEMA rag FROM fixture_rag'
+dba_sql -c 'ALTER TYPE public."BookingStatus" OWNER TO fixture_admin'
+must_fail 'Missing or overprivileged' bun run db:preflight
+dba_sql -c 'ALTER TYPE public."BookingStatus" OWNER TO fixture_owner'
+dba_sql -c 'ALTER TABLE public.projects OWNER TO fixture_dba'
+must_fail 'unexpected owner' bun run db:preflight
+dba_sql -c 'ALTER TABLE public.projects OWNER TO fixture_owner'
+must_fail 'requires a 0018 database' env LEGACY_ROLE=fixture_dba bun run db:ownership-plan
 dba_sql -c 'CREATE TABLE public.owned(id int); ALTER TABLE public.owned OWNER TO fixture_rag; REVOKE ALL ON public.owned FROM fixture_rag'
 must_fail 'Missing or overprivileged' bun run db:preflight
 dba_sql -c 'DROP TABLE public.owned'

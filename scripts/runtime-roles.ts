@@ -2,7 +2,7 @@ import type { TransactionSql } from 'postgres';
 
 // Only the service tables used by the current runtimes and the previous Admin.
 // Keep the operator's grant proposal and the effective privilege check together.
-const access = {
+export const access = {
   admin: {
     'SELECT, INSERT, UPDATE, DELETE': [
       'chat_logs', 'profile_links', 'knowledge_docs', 'booking_availability', 'project_images',
@@ -34,18 +34,22 @@ export function runtimeRoles() {
   return { admin, rag };
 }
 
-export async function verifyLogins(tx: TransactionSql, roles: ReturnType<typeof runtimeRoles>) {
+export async function verifyLogins(tx: TransactionSql, roles: ReturnType<typeof runtimeRoles>, planning = false) {
+  const migration = process.env.MIGRATION_ROLE;
+  if (!migration || !/^[a-z_][a-z0-9_-]{0,62}$/.test(migration)) {
+    throw new Error('Provide MIGRATION_ROLE for the dedicated migration login.');
+  }
   const [owner] = await tx`
-    SELECT current_user AS name, session_user AS login,
-      has_database_privilege(current_user, current_database(), 'CREATE') AS can_create,
-      has_schema_privilege(current_user, 'public', 'CREATE') AS can_migrate
+    SELECT current_user = session_user AND current_user = rolname AS connected,
+      has_database_privilege(oid, current_database(), 'CREATE') AS can_create,
+      has_schema_privilege(oid, 'public', 'CREATE') AS can_migrate
+    FROM pg_roles WHERE rolname::text = ${migration}
   `;
-  if (!owner || owner.name !== owner.login || !owner.can_create || !owner.can_migrate ||
-      owner.name !== process.env.MIGRATION_ROLE ||
-      [roles.admin, roles.rag].includes(owner.name)) {
+  if (!owner || (!planning && !owner.connected) || !owner.can_create || !owner.can_migrate ||
+      [roles.admin, roles.rag].includes(migration)) {
     throw new Error('Use a dedicated migration login with CREATE on the database and public schema.');
   }
-  for (const login of [owner.name, roles.admin, roles.rag]) {
+  for (const login of [migration, roles.admin, roles.rag]) {
     const [role] = await tx`
       SELECT rolcanlogin AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)
         AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid) AS dedicated,
@@ -56,14 +60,17 @@ export async function verifyLogins(tx: TransactionSql, roles: ReturnType<typeof 
             n.nspowner = r.oid OR has_schema_privilege(r.oid, n.oid, 'CREATE')
             OR EXISTS (SELECT 1 FROM pg_class WHERE relnamespace = n.oid AND relowner = r.oid)
             OR EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = n.oid AND proowner = r.oid)
+            OR EXISTS (SELECT 1 FROM pg_type WHERE typnamespace = n.oid AND typowner = r.oid)
+            OR has_schema_privilege(r.oid, n.oid, 'USAGE WITH GRANT OPTION')
           )
         ) AS ddl
       FROM pg_roles AS r WHERE rolname::text = ${login}
     `;
-    if (!role?.dedicated || (login !== owner.name && role.ddl)) {
+    if (!role?.dedicated || (login !== migration && role.ddl)) {
       throw new Error(`Missing or overprivileged database login: ${login}`);
     }
   }
+  return migration;
 }
 
 export async function verifyTableAccess(tx: TransactionSql, kind: keyof typeof access, login: string) {
