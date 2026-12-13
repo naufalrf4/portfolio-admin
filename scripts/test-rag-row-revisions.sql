@@ -37,16 +37,22 @@ BEGIN
 	END;
 
 	-- A future destination fence survives deletion of its outbox history.
-	INSERT INTO public.rag_source_revisions (source_type, source_ref, source_revision)
-	VALUES ('project', ref || '-destination', first_revision + interval '1 year');
+	INSERT INTO public.projects (id, title, slug, summary, description, category, "updatedAt")
+	VALUES (ref || '-old', 'old', ref || '-destination', 's', 'd', 'test', first_revision + interval '1 year');
+	DELETE FROM public.projects WHERE id = ref || '-old';
+	IF NOT EXISTS (SELECT 1 FROM public.integration_outbox WHERE payload->>'documentId' = ref || '-destination'
+		AND payload->>'type' = 'delete') THEN
+		RAISE EXCEPTION 'No destination tombstone to remove';
+	END IF;
+	DELETE FROM public.integration_outbox WHERE payload->>'documentId' = ref || '-destination';
 	UPDATE public.projects SET slug = ref || '-destination' WHERE id = ref || '-bad';
 	IF NOT EXISTS (SELECT 1 FROM public.projects WHERE id = ref || '-bad'
-		AND "updatedAt" > first_revision + interval '1 year') THEN
+		AND "updatedAt" > first_revision + interval '1 year 1 millisecond') THEN
 		RAISE EXCEPTION 'Rename did not advance the destination tombstone';
 	END IF;
 	UPDATE public.projects SET "order" = "order" + 1, "updatedAt" = now() WHERE id = ref || '-bad';
 	IF NOT EXISTS (SELECT 1 FROM public.projects WHERE id = ref || '-bad'
-		AND "updatedAt" = first_revision + interval '1 year 1 millisecond') OR
+		AND "updatedAt" = first_revision + interval '1 year 2 milliseconds') OR
 		(SELECT count(*) FROM public.integration_outbox WHERE payload->>'documentId' = ref || '-destination') <> 1 THEN
 		RAISE EXCEPTION 'Reordering must preserve the content revision without emitting another event';
 	END IF;

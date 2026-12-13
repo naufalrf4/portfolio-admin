@@ -64,6 +64,7 @@ const { db } = await import('../src/lib/db');
 const { PATCH } = await import('../src/app/api/v1/admin/bookings/[id]/status/route');
 const { dispatchIntegrationOutbox } = await import('../src/lib/services/integrationDispatch');
 const outbox = await import('../src/lib/services/integrationOutbox');
+const { bookingsService } = await import('../src/lib/api/handlers/bookings.service');
 const { aboutService } = await import('../src/lib/api/handlers/about.service');
 const { contentExportService } = await import('../src/lib/api/handlers/content-export.service');
 let gaReady = false;
@@ -140,6 +141,32 @@ try {
     name: 'Fixture', previousStatus: 'CONFIRMED', status: 'CANCELLED', date: null, time: null,
   });
   console.log('Booking rollback, concurrent confirmation, lost Google acknowledgement, cancellation and slotless notification passed.');
+
+  // Another Admin route can change status without changing the Calendar metadata.
+  await sql`UPDATE bookings SET "slotId" = ${id} WHERE id = ${id}`;
+  assert.equal((await api('CONFIRMED')).status, 200);
+  await bookingsService.updateStatus(id, { status: 'COMPLETED' });
+  assert.deepEqual(await dispatchIntegrationOutbox(), { ...empty, claimed: 1, sent: 1 });
+  assert.equal(insertIds.length, 2, 'A completed booking must never be confirmed later');
+  assert.equal((await booking()).metadata.pendingCalendarEventId, undefined);
+
+  assert.equal((await api('CONFIRMED')).status, 200);
+  const pendingId = (await booking()).metadata.pendingCalendarEventId;
+  await bookingsService.updateStatus(id, { status: 'CANCELLED' });
+  assert.deepEqual(await dispatchIntegrationOutbox(), { ...empty, claimed: 2, sent: 2 });
+  assert.equal(insertIds.length, 2);
+  assert.equal(cancelled[cancelled.length - 1], pendingId);
+  assert.equal((await booking()).metadata.pendingCalendarEventId, undefined);
+
+  // A legacy event ID alone must never target whatever calendar is configured now.
+  await sql`UPDATE bookings SET "slotId" = NULL, status = 'CONFIRMED', metadata = '{"googleCalendarEventId":"legacy"}'
+            WHERE id = ${id}`;
+  assert.equal((await api('CANCELLED')).status, 200);
+  assert.deepEqual(await dispatchIntegrationOutbox(), { ...empty, claimed: 1, failed: 1 });
+  assert.equal(cancelled.includes('legacy'), false);
+  await sql`UPDATE integration_outbox SET next_attempt_at = now() + interval '1 day'
+            WHERE payload->>'bookingId' = ${id} AND status = 'failed'`;
+  console.log('Completed bookings skipped stale confirmations and unknown Calendar targets failed closed.');
 
   const missing = (await contentExportService.exportForRAG()).aboutMe;
   assert.equal(missing.sourceRevision, new Date(0).toISOString());

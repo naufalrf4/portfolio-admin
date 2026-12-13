@@ -81,7 +81,15 @@ try {
     const last = journal.entries[applied.length - 1]?.idx ?? -1;
     if (ownershipPlan) return printOwnershipPlan(tx, migration, last);
     if (last >= 18) await managedOwnership(tx, last, migration);
-    if (state.registry) {
+    if (last >= 28) {
+      const [constraint] = await tx`
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.rag_source_revisions'::regclass
+          AND conname = 'rag_source_revisions_finite' AND contype = 'c' AND convalidated
+          AND pg_get_expr(conbin, conrelid) = 'isfinite(source_revision)'
+      `;
+      if (!constraint) throw new Error('Missing or invalid finite RAG revision constraint.');
+    } else if (state.registry) {
       const invalid = await tx`SELECT 1 FROM public.rag_source_revisions WHERE NOT isfinite(source_revision) LIMIT 1`;
       if (invalid.length) throw new Error('Non-finite RAG source registry entry. Reconcile the affected revisions before migration.');
     }

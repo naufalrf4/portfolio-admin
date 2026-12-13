@@ -148,6 +148,14 @@ owner_sql -c 'GRANT INSERT ON rag.chunks TO fixture_rag'
 owner_sql -c 'GRANT CREATE ON SCHEMA public TO fixture_rag'
 must_fail 'Missing or overprivileged' bun run db:preflight
 owner_sql -c 'REVOKE CREATE ON SCHEMA public FROM fixture_rag'
+owner_sql -c 'ALTER TABLE public.rag_source_revisions DROP CONSTRAINT rag_source_revisions_finite'
+must_fail 'Missing or invalid finite' bun run db:verify
+owner_sql -c 'ALTER TABLE public.rag_source_revisions ADD CONSTRAINT rag_source_revisions_finite CHECK (true)'
+must_fail 'Missing or invalid finite' bun run db:preflight
+owner_sql -c 'ALTER TABLE public.rag_source_revisions DROP CONSTRAINT rag_source_revisions_finite, ADD CONSTRAINT rag_source_revisions_finite CHECK (isfinite(source_revision)) NOT VALID'
+must_fail 'Missing or invalid finite' bun run db:verify
+owner_sql -c 'ALTER TABLE public.rag_source_revisions VALIDATE CONSTRAINT rag_source_revisions_finite'
+bun run db:verify
 dba_sql -c 'GRANT USAGE ON SCHEMA public TO fixture_admin WITH GRANT OPTION'
 must_fail 'Missing or overprivileged' bun run db:verify
 dba_sql -c 'REVOKE GRANT OPTION FOR USAGE ON SCHEMA public FROM fixture_admin'

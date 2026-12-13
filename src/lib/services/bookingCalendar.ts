@@ -43,11 +43,24 @@ export async function processBookingCalendar(job: BookingCalendarEvent) {
   await db.transaction(async (tx) => {
     const [booking] = await tx.select().from(bookings).where(eq(bookings.id, job.bookingId)).for('update');
     const metadata = bookingMetadata(booking?.metadata);
-    if (job.action === 'confirm' && (!booking || metadata.pendingCalendarEventId !== job.eventId)) {
-      return;
+    if (job.action === 'confirm') {
+      if (!booking || metadata.pendingCalendarEventId !== job.eventId) return;
+      if (booking.status !== 'CONFIRMED') {
+        // An alternate status writer may leave the pending marker in place.
+        // A previous Google request may already have succeeded before timeout.
+        if (booking.status === 'CANCELLED') {
+          await enqueueIntegrationEvent(tx, {
+            kind: 'booking-calendar', action: 'cancel', bookingId: job.bookingId,
+            calendarId: job.calendarId, eventId: job.eventId,
+          }, `booking-cancelled:${job.eventId}`);
+        }
+        delete metadata.pendingCalendarEventId;
+        await tx.update(bookings).set({ metadata }).where(eq(bookings.id, booking.id));
+        return;
+      }
     }
     const [settings] = await tx.select().from(bookingSettings).limit(1);
-    if (!settings || (job.calendarId && settings.googleCalendarCalendarId !== job.calendarId)) {
+    if (!job.calendarId?.trim() || settings?.googleCalendarCalendarId !== job.calendarId) {
       throw new Error('Review the booking Calendar target before retrying this event.');
     }
     if (job.action === 'cancel') {
