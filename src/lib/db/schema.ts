@@ -16,6 +16,7 @@ import {
   pgEnum,
   customType,
   uuid,
+  primaryKey,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
@@ -1058,4 +1059,18 @@ export const integrationOutbox = pgTable(
     unique('integration_outbox_idempotency_key_unique').on(table.idempotencyKey),
     index('integration_outbox_claim_idx').on(table.status, table.nextAttemptAt, table.createdAt),
   ]
+);
+
+export const ragSourceRevisions = pgTable(
+  'rag_source_revisions',
+  {
+    sourceType: text('source_type').notNull(),
+    sourceRef: text('source_ref').notNull(),
+    sourceRevision: timestamp('source_revision', {
+      precision: 3,
+      withTimezone: true,
+      mode: 'string',
+    }).notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.sourceType, table.sourceRef] })]
 );

@@ -11,7 +11,7 @@ if (!['localhost', '127.0.0.1', '::1'].includes(url.hostname.replace(/^\[|\]$/g,
   throw new Error('Refusing to run unless the database is loopback and its name contains "test".');
 }
 
-const sql = postgres(databaseUrl, { max: 1 });
+const sql = postgres(databaseUrl, { max: 4 });
 const suffix = crypto.randomUUID().replace(/-/g, '').slice(0, 12);
 const runtimeRole = `outbox_runtime_${suffix}`;
 const projectId = `outbox-test-${suffix}`;
@@ -73,6 +73,7 @@ try {
       FROM public.integration_outbox
       WHERE payload->>'sourceType' = 'project' AND payload->>'documentId' = ${recycledSlug}
     `;
+    await tx`DELETE FROM public.integration_outbox WHERE payload->>'documentId' = ${recycledSlug}`;
     await tx`
       INSERT INTO public.projects (id, title, slug, summary, description, category, "updatedAt")
       VALUES (${`${projectId}-recycled-2`}, 'Recreated project', ${recycledSlug}, 'summary', 'description', 'test', '2000-01-01')
@@ -94,6 +95,64 @@ try {
     }
     await tx`DELETE FROM public.projects WHERE slug = ${recycledSlug}`;
     await tx`DELETE FROM public.integration_outbox WHERE payload->>'documentId' = ${recycledSlug}`;
+
+    const concurrentSlug = `outbox-concurrent-${suffix}`;
+    await sql`
+      INSERT INTO public.projects (id, title, slug, summary, description, category, "updatedAt")
+      VALUES (${`${projectId}-concurrent-old`}, 'Concurrent project', ${concurrentSlug}, 'summary', 'description', 'test', now())
+    `;
+    let releaseDelete!: () => void;
+    let markDeleteWritten!: () => void;
+    const allowDeleteCommit = new Promise<void>((resolve) => { releaseDelete = resolve; });
+    const deleteWritten = new Promise<void>((resolve) => { markDeleteWritten = resolve; });
+    const deleteTransaction = sql.begin(async (deleteTx) => {
+      await deleteTx`DELETE FROM public.projects WHERE slug = ${concurrentSlug}`;
+      markDeleteWritten();
+      await allowDeleteCommit;
+    });
+    await deleteWritten;
+    let insertFinished = false;
+    let insertError: unknown;
+    const insertTransaction = sql.begin(async (insertTx) => {
+      await insertTx`
+        INSERT INTO public.projects (id, title, slug, summary, description, category, "updatedAt")
+        VALUES (${`${projectId}-concurrent-new`}, 'Concurrent recreation', ${concurrentSlug}, 'summary', 'description', 'test', '2000-01-01')
+      `;
+    }).then(
+      () => { insertFinished = true; },
+      (error: unknown) => { insertError = error; insertFinished = true; },
+    );
+    await Promise.race([insertTransaction, new Promise((resolve) => setTimeout(resolve, 75))]);
+    const insertWaitedForDelete = !insertFinished;
+    releaseDelete();
+    await Promise.all([deleteTransaction, insertTransaction]);
+    if (insertError) throw insertError;
+    if (!insertWaitedForDelete) {
+      throw new Error('Concurrent recreation did not wait for the delete revision lock.');
+    }
+    const concurrentEvents = await tx<{ type: string; sourceRevision: string }[]>`
+      SELECT payload->>'type' AS type, payload->>'sourceRevision' AS "sourceRevision"
+      FROM public.integration_outbox
+      WHERE payload->>'sourceType' = 'project' AND payload->>'documentId' = ${concurrentSlug}
+    `;
+    const concurrentTombstone = Math.max(...concurrentEvents
+      .filter((event) => event.type === 'delete')
+      .map((event) => Date.parse(event.sourceRevision)));
+    const concurrentRecreation = Math.max(...concurrentEvents
+      .filter((event) => event.type === 'project')
+      .map((event) => Date.parse(event.sourceRevision)));
+    if (!Number.isFinite(concurrentTombstone) || concurrentRecreation <= concurrentTombstone) {
+      throw new Error('Concurrent delete/recreate did not produce a newer creation revision after its tombstone.');
+    }
+    const [{ concurrentRowRevision }] = await tx<{ concurrentRowRevision: string }[]>`
+      SELECT "updatedAt"::timestamptz::text AS "concurrentRowRevision"
+      FROM public.projects WHERE slug = ${concurrentSlug}
+    `;
+    if (Date.parse(concurrentRowRevision) !== concurrentRecreation) {
+      throw new Error('Concurrent recreation event revision did not match the persisted source row.');
+    }
+    await tx`DELETE FROM public.projects WHERE slug = ${concurrentSlug}`;
+    await tx`DELETE FROM public.integration_outbox WHERE payload->>'documentId' = ${concurrentSlug}`;
 
     await tx.unsafe(`CREATE TEMP TABLE project_restore_snapshot ON COMMIT DROP AS SELECT * FROM public.projects WHERE id = '${projectId}'`);
     await tx.unsafe(`CREATE TEMP TABLE outbox_restore_snapshot ON COMMIT DROP AS
@@ -194,11 +253,16 @@ try {
         AND payload->>'documentId' IN (${originalSlug}, ${renamedSlug})
     `;
     await tx`DELETE FROM public.integration_outbox WHERE id = ${stuckId}`;
+    await tx`
+      DELETE FROM public.rag_source_revisions
+      WHERE source_type = 'project'
+        AND source_ref IN (${originalSlug}, ${renamedSlug}, ${recycledSlug}, ${concurrentSlug})
+    `;
     await tx.unsafe(`REVOKE ALL ON public.projects FROM ${runtimeRole}`);
     await tx.unsafe(`REVOKE USAGE ON SCHEMA public FROM ${runtimeRole}`);
     await tx.unsafe(`DROP ROLE ${runtimeRole}`);
   });
-  console.log('PostgreSQL outbox checks passed: mixed-version write, slug rename, recreation after tombstone, unsafe data-only restore detection, and trigger-disabled restore.');
+  console.log('PostgreSQL outbox checks passed: mixed-version write, slug rename, recreation after outbox history removal, concurrent delete/recreate revision fencing, unsafe data-only restore detection, and trigger-disabled restore.');
 } finally {
   await sql.end();
 }
