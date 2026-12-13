@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { DeleteConfirmModal } from './DeleteConfirmModal';
 import { useContacts } from '../hooks/useContacts';
+import { useContactReply } from '../hooks/useContactReply';
 import { ContactTable } from './ContactTable';
 import { ContactDetailModal } from './ContactDetailModal';
 import { BulkActionModal } from './BulkActionModal';
@@ -26,11 +27,12 @@ export function ContactsTab() {
     setFilterMode,
     setPage,
     getContact,
-    updateContact,
+    refetch,
     deleteContact,
     toggleReadStatus,
     bulkAction,
   } = useContacts();
+  const sendReply = useContactReply();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -113,11 +115,9 @@ export function ContactsTab() {
   }
 
   async function handleReply(contact: ContactForm, subject: string, message: string) {
-    return updateContact(contact.id, {
-      replied: true,
-      replySubject: subject,
-      replyMessage: message,
-    } as Partial<ContactForm>, crypto.randomUUID());
+    const queued = await sendReply(contact.id, subject, message);
+    if (queued) await refetch();
+    return queued;
   }
 
   function openDeleteDialog(contact: ContactForm) {
@@ -263,6 +263,7 @@ export function ContactsTab() {
       </div>
 
       <ContactDetailModal
+        key={selectedContact?.id}
         contact={selectedContact}
         open={isDetailModalOpen}
         loading={loadingDetail}

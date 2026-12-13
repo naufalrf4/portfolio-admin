@@ -60,6 +60,10 @@ DATABASE_URL="$TARGET_DB" bun run db:verify
 
 Require verification through `0027` **and** the message `Admin and RAG runtime privileges verified`. Without both names the verifier checks the journal and protected object grants only, allowing an owner-only test database. It rejects undeclared outbox grants. Stop on unexpected grants, role membership, disabled triggers or trigger filters. Resolve the cause and retry before starting services.
 
+### Contact reply retries
+
+Both contact reply forms send the existing `Idempotency-Key` header. While the page stays mounted, retrying the same unconfirmed subject and message for a contact reuses its key. Editing the submitted draft or sending again after acknowledgement creates a new key. A reload or another tab starts a new attempt. Check the outbox before resending after a lost response across sessions. SMTP delivery can still repeat if the provider accepts mail but loses the acknowledgement.
+
 ### Retention decision gap
 
 Outbox payloads include contact and booking email bodies, so they contain personal data. No automatic retention or deletion is enabled; pending, failed, dead, and sent rows are all retained. The owner must decide the retention period and whether sent payloads should be deleted or redacted before any cleanup job is implemented. A possible policy is to remove sent rows after 30 days while preserving pending and dead rows for delivery or operator action, but that remains a proposal and requires explicit approval.

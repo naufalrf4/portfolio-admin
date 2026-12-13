@@ -6,6 +6,7 @@ import { CheckCircle2, Mail, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ResponsiveModal } from '@/components/ui/responsive-modal';
 import { ContactReplyComposer } from '@/features/contacts/components';
+import { useContactReply } from '@/features/contacts/hooks/useContactReply';
 import { toast } from 'sonner';
 
 interface ContactActionsProps {
@@ -15,6 +16,7 @@ interface ContactActionsProps {
 
 export function ContactActions({ contactId, replied }: ContactActionsProps) {
   const router = useRouter();
+  const sendReply = useContactReply();
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [isReplyModalOpen, setIsReplyModalOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -28,7 +30,7 @@ export function ContactActions({ contactId, replied }: ContactActionsProps) {
     try {
       const response = await fetch(`/api/v1/admin/contacts/${contactId}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ replied: true }),
       });
 
@@ -80,32 +82,12 @@ export function ContactActions({ contactId, replied }: ContactActionsProps) {
   async function handleSendReply() {
     setSendingReply(true);
     try {
-      const response = await fetch(`/api/v1/admin/contacts/${contactId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          replied: true,
-          replySubject,
-          replyMessage,
-        }),
-      });
-
-      const data = await response.json();
-
-      if (data.success) {
-        toast.success('Reply sent successfully');
+      if (await sendReply(contactId, replySubject, replyMessage)) {
+        toast.success('Reply queued');
         setIsReplyModalOpen(false);
         setReplyMessage('');
         router.refresh();
-      } else {
-        const errorMsg =
-          typeof data.error === 'string'
-            ? data.error
-            : data.error?.message || 'Failed to send reply';
-        toast.error(errorMsg);
       }
-    } catch {
-      toast.error('Failed to send reply');
     } finally {
       setSendingReply(false);
     }
@@ -152,7 +134,7 @@ export function ContactActions({ contactId, replied }: ContactActionsProps) {
             <Button
               variant="primary"
               onClick={handleSendReply}
-              disabled={sendingReply || !replyMessage.trim()}
+              disabled={sendingReply || !replySubject.trim() || !replyMessage.trim()}
             >
               {sendingReply ? 'Sending...' : 'Send Reply'}
             </Button>
