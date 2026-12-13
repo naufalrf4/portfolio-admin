@@ -58,7 +58,32 @@ try {
     process.exit(1);
   }
 
-  console.log('db:verify ok: schema matches the migration journal');
+  const adminRole = process.env.ADMIN_APP_ROLE ?? '';
+  const ragRole = process.env.RAG_APP_ROLE ?? '';
+  if (Boolean(adminRole) !== Boolean(ragRole) || (adminRole && adminRole === ragRole)) {
+    throw new Error('Supply separate ADMIN_APP_ROLE and RAG_APP_ROLE names together.');
+  }
+
+  await sql.begin(async (tx) => {
+    await tx`SELECT set_config('portfolio.admin_role', ${adminRole}, true)`;
+    await tx.file(new URL('./verify-rag-acl.sql', import.meta.url));
+    if (adminRole && ragRole) {
+      for (const [role, kind] of [[adminRole, 'admin'], [ragRole, 'rag']] as const) {
+        await tx`SELECT set_config('portfolio.checked_role', ${role}, true),
+                        set_config('portfolio.runtime', ${kind}, true)`;
+        await tx.file(new URL('./verify-rag-restore.sql', import.meta.url));
+      }
+    }
+  });
+  console.log('db:verify ok: migration journal and protected object ACLs match');
+  if (adminRole) {
+    console.log('Admin and RAG runtime privileges verified');
+  } else {
+    console.warn('Runtime roles not checked. Set ADMIN_APP_ROLE and RAG_APP_ROLE before rollout.');
+  }
+} catch (error) {
+  console.error('db:verify FAILED:', error instanceof Error ? error.message : 'Database verification failed');
+  process.exitCode = 1;
 } finally {
   await sql.end();
 }

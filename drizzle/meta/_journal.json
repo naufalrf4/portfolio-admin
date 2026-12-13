@@ -190,6 +190,13 @@
       "when": 1797153103060,
       "tag": "0026_restrict_rag_revision_access",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1797153732498,
+      "tag": "0027_bind_rag_events_to_row_revisions",
+      "breakpoints": true
     }
   ]
 }

@@ -24,8 +24,13 @@ SELECT ref, 'rag', ref, jsonb_build_object(
 )
 FROM (VALUES
 	('probe-0025-zone', '2026-12-13 08:00:00 Mars/Olympus'),
+	('probe-0025-zoneless', '2099-01-02 03:04:05'),
+	('probe-0025-iso-zoneless', '2099-01-02T03:04:05.123'),
+	('probe-0025-offset', '2026-12-13T08:00:00+14:30'),
 	('probe-0025-date', '2026-02-31T08:00:00Z'),
 	('probe-0025-infinity', 'infinity'),
+	('probe-0025-z', '2026-12-13T01:00:00.123Z'),
+	('probe-0025-hour', '2026-12-13 01:00:00.123+00'),
 	('probe-0025-valid', '2026-12-13T08:00:00.123+07:00')
 ) AS fixture(ref, revision);
 
@@ -33,14 +38,20 @@ FROM (VALUES
 
 DO $$
 BEGIN
-	IF (SELECT count(*) FROM public.integration_outbox WHERE id LIKE 'probe-0025-%') <> 4
-		OR (SELECT count(*) FROM public.rag_source_revisions WHERE source_ref LIKE 'probe-0025-%') <> 1
-		OR NOT EXISTS (
-			SELECT 1 FROM public.rag_source_revisions
-			WHERE source_type = 'project' AND source_ref = 'probe-0025-valid'
+	IF (SELECT count(*) FROM public.integration_outbox WHERE id LIKE 'probe-0025-%') <> 9
+		OR (SELECT count(*) FROM public.rag_source_revisions WHERE source_ref LIKE 'probe-0025-%') <> 3
+		OR (SELECT count(*) FROM public.rag_source_revisions
+			WHERE source_type = 'project' AND source_ref IN ('probe-0025-valid', 'probe-0025-z', 'probe-0025-hour')
 				AND source_revision = '2026-12-13T01:00:00.123Z'::timestamptz
-		) OR to_regprocedure('public.try_rag_revision_0025(text)') IS NOT NULL THEN
-		RAISE EXCEPTION '0025 failed to retain events, backfill only the valid revision, or remove the parser';
+		) <> 3 OR to_regprocedure('public.try_rag_revision_0025(text)') IS NOT NULL THEN
+		RAISE EXCEPTION '0025 failed to retain events, backfill only zoned revisions, or remove the parser';
+	END IF;
+	IF EXISTS (
+		SELECT 1 FROM pg_catalog.pg_locks
+		WHERE pid = pg_backend_pid() AND mode = 'AccessExclusiveLock'
+			AND relation IN ('public.projects'::regclass, 'public.knowledge_docs'::regclass, 'public."BlogLink"'::regclass)
+	) THEN
+		RAISE EXCEPTION '0025 took a source lock that blocks readers';
 	END IF;
 END;
 $$;

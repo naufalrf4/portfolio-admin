@@ -7,6 +7,10 @@ STRICT
 SET search_path = pg_catalog
 AS $$
 BEGIN
+	-- A missing zone would make the backfill depend on the migrator's TimeZone.
+	IF revision_text !~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([.][0-9]+)?(Z|[+-]((0[0-9]|1[0-3])(:?[0-5][0-9])?|14(:?00)?))$' THEN
+		RETURN NULL;
+	END IF;
 	RETURN revision_text::timestamptz;
 EXCEPTION
 	WHEN data_exception THEN
@@ -21,8 +25,8 @@ CREATE TABLE "rag_source_revisions" (
 	CONSTRAINT "rag_source_revisions_source_type_source_ref_pk" PRIMARY KEY("source_type","source_ref")
 );
 --> statement-breakpoint
--- Serialize source changes while the revision registry is bootstrapped.
-LOCK TABLE public.projects, public.knowledge_docs, public."BlogLink" IN SHARE MODE;
+-- Take the trigger replacement lock up front. Row readers may finish without a lock upgrade.
+LOCK TABLE public.projects, public.knowledge_docs, public."BlogLink" IN SHARE ROW EXCLUSIVE MODE;
 --> statement-breakpoint
 LOCK TABLE public.integration_outbox IN SHARE MODE;
 --> statement-breakpoint
@@ -39,7 +43,6 @@ WITH revisions AS (
 	WHERE outbox.event_type = 'rag'
 		AND outbox.payload->>'sourceType' IN ('project', 'knowledge', 'blog')
 		AND outbox.payload->>'documentId' IS NOT NULL
-		AND outbox.payload->>'sourceRevision' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T]'
 		AND parsed.source_revision IS NOT NULL
 		AND isfinite(parsed.source_revision)
 	UNION ALL
@@ -64,8 +67,6 @@ ON CONFLICT (source_type, source_ref) DO UPDATE
 SET source_revision = GREATEST(public.rag_source_revisions.source_revision, EXCLUDED.source_revision);
 --> statement-breakpoint
 DROP FUNCTION public.try_rag_revision_0025(text);
---> statement-breakpoint
-LOCK TABLE public.projects, public.knowledge_docs, public."BlogLink" IN ACCESS EXCLUSIVE MODE;
 --> statement-breakpoint
 REVOKE ALL ON TABLE public.rag_source_revisions FROM PUBLIC;
 --> statement-breakpoint
@@ -171,17 +172,11 @@ BEGIN
 END;
 $$;
 --> statement-breakpoint
-DROP TRIGGER projects_rag_source_revision ON public.projects;
+CREATE OR REPLACE TRIGGER projects_rag_source_revision BEFORE INSERT OR UPDATE OR DELETE ON public.projects FOR EACH ROW EXECUTE FUNCTION public.advance_rag_source_updated_at();
 --> statement-breakpoint
-CREATE TRIGGER projects_rag_source_revision BEFORE INSERT OR UPDATE OR DELETE ON public.projects FOR EACH ROW EXECUTE FUNCTION advance_rag_source_updated_at();
+CREATE OR REPLACE TRIGGER knowledge_docs_rag_source_revision BEFORE INSERT OR UPDATE OR DELETE ON public.knowledge_docs FOR EACH ROW EXECUTE FUNCTION public.advance_rag_source_updated_at();
 --> statement-breakpoint
-DROP TRIGGER knowledge_docs_rag_source_revision ON public.knowledge_docs;
---> statement-breakpoint
-CREATE TRIGGER knowledge_docs_rag_source_revision BEFORE INSERT OR UPDATE OR DELETE ON public.knowledge_docs FOR EACH ROW EXECUTE FUNCTION advance_rag_source_updated_at();
---> statement-breakpoint
-DROP TRIGGER blog_links_rag_source_revision ON public."BlogLink";
---> statement-breakpoint
-CREATE TRIGGER blog_links_rag_source_revision BEFORE INSERT OR UPDATE OR DELETE ON public."BlogLink" FOR EACH ROW EXECUTE FUNCTION advance_rag_source_updated_at();
+CREATE OR REPLACE TRIGGER blog_links_rag_source_revision BEFORE INSERT OR UPDATE OR DELETE ON public."BlogLink" FOR EACH ROW EXECUTE FUNCTION public.advance_rag_source_updated_at();
 --> statement-breakpoint
 CREATE OR REPLACE FUNCTION enqueue_rag_content_change() RETURNS trigger
 LANGUAGE plpgsql

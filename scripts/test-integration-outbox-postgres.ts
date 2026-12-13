@@ -20,6 +20,10 @@ const renamedSlug = `outbox-renamed-${suffix}`;
 const recycledSlug = `outbox-recycled-${suffix}`;
 const knowledgeId = `outbox-knowledge-${suffix}`;
 const blogId = `outbox-blog-${suffix}`;
+const concurrentSlug = `outbox-concurrent-${suffix}`;
+const runtimeCheck = new URL('./verify-rag-restore.sql', import.meta.url);
+const aclCheck = new URL('./verify-rag-acl.sql', import.meta.url);
+let concurrentFixtureCommitted = false;
 
 try {
   const [{ is_superuser: isSuperuser }] = await sql<{ is_superuser: boolean }[]>`
@@ -36,8 +40,51 @@ try {
     await tx.unsafe(`GRANT SELECT, INSERT, UPDATE, DELETE ON public.knowledge_docs TO ${runtimeRole}`);
     await tx.unsafe(`GRANT SELECT, INSERT, UPDATE, DELETE ON public."BlogLink" TO ${runtimeRole}`);
 
+    // Each invalid state must be detected, then rolled back before the next test.
+    const expectRejected = async (setup: string, check: URL, reason: string) => {
+      try {
+        await tx.savepoint(async (probe) => {
+          await probe.unsafe(setup).simple();
+          if (check === runtimeCheck) await probe.unsafe(`SET LOCAL ROLE ${runtimeRole}`);
+          await probe.file(check);
+        });
+      } catch (error) {
+        if (error instanceof postgres.PostgresError && error.code === 'P0001' && error.message.includes(reason)) return;
+        throw error;
+      }
+      throw new Error(`Privilege check accepted an invalid state: ${reason}`);
+    };
+    await tx`SELECT set_config('portfolio.admin_role', ${process.env.ADMIN_APP_ROLE ?? ''}, true)`;
+    await tx.file(aclCheck);
+    await expectRejected(`GRANT EXECUTE ON FUNCTION public.advance_rag_source_revision(text,text,timestamptz) TO ${runtimeRole}`,
+      aclCheck, 'Non-owner EXECUTE');
+    await expectRejected(`GRANT UPDATE (source_revision) ON public.rag_source_revisions TO ${runtimeRole}`,
+      aclCheck, 'Unexpected non-owner UPDATE');
+    await expectRejected('GRANT SELECT (payload) ON public.integration_outbox TO PUBLIC',
+      aclCheck, 'Unexpected non-owner SELECT');
+    await expectRejected(`GRANT SELECT (payload) ON public.integration_outbox TO ${runtimeRole}`,
+      runtimeCheck, 'Unexpected outbox access');
+    await expectRejected(`GRANT DELETE ON public.integration_outbox TO ${runtimeRole}`,
+      runtimeCheck, 'excessive outbox');
+    await expectRejected("SET LOCAL portfolio.runtime = 'admin'", runtimeCheck, 'needs SELECT, INSERT and UPDATE');
+    await expectRejected(`GRANT TRIGGER ON public.projects TO ${runtimeRole}`, runtimeCheck, 'install triggers');
+    for (const [event, filter] of [['UPDATE', 'WHEN (false)'], ['UPDATE OF slug', '']]) {
+      await expectRejected(`CREATE OR REPLACE TRIGGER projects_rag_outbox AFTER INSERT OR ${event}
+        ON public.projects FOR EACH ROW ${filter} EXECUTE FUNCTION public.enqueue_rag_content_change()`,
+      runtimeCheck, 'misconfigured');
+    }
+    await tx.unsafe('SAVEPOINT current_admin');
+    await tx.unsafe(`GRANT SELECT, INSERT, UPDATE ON public.integration_outbox TO ${runtimeRole}`);
+    await tx.unsafe("SET LOCAL portfolio.runtime = 'admin'");
     await tx.unsafe(`SET LOCAL ROLE ${runtimeRole}`);
-    await tx.file(new URL('./verify-rag-restore.sql', import.meta.url));
+    await tx.file(runtimeCheck);
+    await tx.unsafe('ROLLBACK TO SAVEPOINT current_admin');
+    await tx.unsafe('SAVEPOINT row_revisions');
+    await tx.file(new URL('./test-rag-row-revisions.sql', import.meta.url));
+    await tx.unsafe('ROLLBACK TO SAVEPOINT row_revisions');
+
+    await tx.unsafe(`SET LOCAL ROLE ${runtimeRole}`);
+    await tx.file(runtimeCheck);
     await tx`
       DO $$
       BEGIN
@@ -60,7 +107,7 @@ try {
 
     await tx`
       INSERT INTO public.knowledge_docs (id, filename, content, "updatedAt")
-      VALUES (${knowledgeId}, 'outbox-test.md', 'created', now())
+      VALUES (${knowledgeId}, ${`${knowledgeId}.md`}, 'created', now())
     `;
     const [createdKnowledge] = await tx<{ content: string }[]>`
       SELECT content FROM public.knowledge_docs WHERE id = ${knowledgeId}
@@ -89,7 +136,8 @@ try {
       if (events.length !== 3) {
         throw new Error(`Expected mixed-version create/update/delete events for ${sourceType}, received ${events.length}.`);
       }
-      if (!['delete', sourceType].every((type) => events.some((event) => event.type === type))) {
+      if (events.filter((event) => event.type === sourceType).length !== 2 ||
+          events.filter((event) => event.type === 'delete').length !== 1) {
         throw new Error(`Mixed-version ${sourceType} CRUD did not enqueue the expected content and tombstone events.`);
       }
       await tx`
@@ -157,11 +205,11 @@ try {
     await tx`DELETE FROM public.projects WHERE slug = ${recycledSlug}`;
     await tx`DELETE FROM public.integration_outbox WHERE payload->>'documentId' = ${recycledSlug}`;
 
-    const concurrentSlug = `outbox-concurrent-${suffix}`;
     await sql`
       INSERT INTO public.projects (id, title, slug, summary, description, category, "updatedAt")
       VALUES (${`${projectId}-concurrent-old`}, 'Concurrent project', ${concurrentSlug}, 'summary', 'description', 'test', now())
     `;
+    concurrentFixtureCommitted = true;
     let releaseDelete!: () => void;
     let markDeleteWritten!: () => void;
     const allowDeleteCommit = new Promise<void>((resolve) => { releaseDelete = resolve; });
@@ -171,7 +219,7 @@ try {
       markDeleteWritten();
       await allowDeleteCommit;
     });
-    await deleteWritten;
+    await Promise.race([deleteWritten, deleteTransaction]);
     let insertFinished = false;
     let insertError: unknown;
     const insertTransaction = sql.begin(async (insertTx) => {
@@ -247,10 +295,12 @@ try {
       AND payload->>'documentId' IN (${originalSlug}, ${renamedSlug})`;
 
     // Match pg_restore --data-only --disable-triggers: restore all data with source triggers disabled.
+    await tx.unsafe('ALTER TABLE public.projects DISABLE TRIGGER projects_rag_source_revision');
     await tx.unsafe('ALTER TABLE public.projects DISABLE TRIGGER projects_rag_outbox');
     await tx.unsafe(`INSERT INTO public.integration_outbox SELECT * FROM outbox_restore_snapshot`);
     await tx.unsafe(`INSERT INTO public.projects SELECT * FROM project_restore_snapshot`);
     await tx.unsafe('ALTER TABLE public.projects ENABLE TRIGGER projects_rag_outbox');
+    await tx.unsafe('ALTER TABLE public.projects ENABLE TRIGGER projects_rag_source_revision');
     const [{ count: restoredCount }] = await tx<{ count: number }[]>`
       SELECT count(*)::int AS count FROM public.integration_outbox
       WHERE payload->>'sourceType' = 'project'
@@ -333,7 +383,21 @@ try {
     await tx.unsafe(`REVOKE USAGE ON SCHEMA public FROM ${runtimeRole}`);
     await tx.unsafe(`DROP ROLE ${runtimeRole}`);
   });
-  console.log('PostgreSQL outbox checks passed: runtime privileges, mixed-version CRUD for projects, knowledge, and blog links, slug rename, recreation after outbox history removal, concurrent delete/recreate fencing, and restore checks.');
+  concurrentFixtureCommitted = false;
+  console.log('PostgreSQL outbox checks passed: upgrade ACLs, runtime privileges, multi-row revisions, DateStyle, mixed-version CRUD, rename, history removal, concurrent recreation and restore.');
 } finally {
-  await sql.end();
+  try {
+    // The concurrency probe uses independent connections outside the main transaction.
+    if (concurrentFixtureCommitted) {
+      await sql.begin(async (cleanup) => {
+        await cleanup`DELETE FROM public.projects WHERE slug = ${concurrentSlug}`;
+        await cleanup`DELETE FROM public.integration_outbox
+          WHERE payload->>'sourceType' = 'project' AND payload->>'documentId' = ${concurrentSlug}`;
+        await cleanup`DELETE FROM public.rag_source_revisions
+          WHERE source_type = 'project' AND source_ref = ${concurrentSlug}`;
+      });
+    }
+  } finally {
+    await sql.end();
+  }
 }
