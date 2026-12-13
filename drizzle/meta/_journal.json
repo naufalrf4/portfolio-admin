@@ -197,6 +197,13 @@
       "when": 1797153732498,
       "tag": "0027_bind_rag_events_to_row_revisions",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1797165900002,
+      "tag": "0028_harden_source_revision_and_lease_claims",
+      "breakpoints": true
     }
   ]
 }

@@ -132,8 +132,13 @@ export async function POST(request: NextRequest) {
     let settings: typeof bookingSettings.$inferSelect | undefined;
     try {
       [settings] = await db.select().from(bookingSettings).limit(1);
-    } catch {
-      logger.warn('Booking settings lookup failed; retaining visitor confirmation and skipping admin email');
+    } catch (error) {
+      const cause = error instanceof Error && 'cause' in error && error.cause instanceof Error
+        ? error.cause : error;
+      logger.warn('Booking settings lookup failed. Skipping admin email.', {
+        operation: 'bookings.settings',
+        error: cause instanceof Error ? cause.message.split('\n')[0].slice(0, 300) : 'Unknown settings error',
+      });
     }
     const dateFormatted = formatJakartaDateKeyLabel(slotResult.date);
     const booking = await db.transaction(async (tx) => {

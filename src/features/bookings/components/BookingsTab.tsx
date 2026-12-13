@@ -146,7 +146,9 @@ export function BookingsTab({ onPendingCountChange }: BookingsTabProps) {
         const data = await response.json();
 
         if (data.success) {
-          toast.success('Status updated successfully');
+          toast.success(data.data.calendarPending
+            ? 'Booking updated. Waiting for Google Calendar to sync.'
+            : 'Booking updated.');
           fetchBookings();
           if (isDetailModalOpen) {
             setSelectedBooking(
@@ -154,8 +156,9 @@ export function BookingsTab({ onPendingCountChange }: BookingsTabProps) {
                 ? {
                     ...selectedBooking,
                     status,
-                    calendarUrl: data.data.googleCalendarUrl ?? selectedBooking.calendarUrl,
-                    meetUrl: data.data.googleMeetUrl ?? selectedBooking.meetUrl,
+                    calendarUrl: data.data.googleCalendarUrl ?? null,
+                    meetUrl: data.data.googleMeetUrl ?? null,
+                    calendarPending: Boolean(data.data.calendarPending),
                   }
                 : null
             );
@@ -538,7 +541,7 @@ export function BookingsTab({ onPendingCountChange }: BookingsTabProps) {
                       <ExternalLink className="h-3.5 w-3.5" />
                     </a>
                   ) : (
-                    'Not created yet'
+                    selectedBooking.calendarPending ? 'Waiting for Calendar sync' : 'Not created yet'
                   )
                 }
               />
@@ -556,7 +559,7 @@ export function BookingsTab({ onPendingCountChange }: BookingsTabProps) {
                       <ExternalLink className="h-3.5 w-3.5" />
                     </a>
                   ) : (
-                    'Not created yet'
+                    selectedBooking.calendarPending ? 'Waiting for Calendar sync' : 'Not created yet'
                   )
                 }
               />

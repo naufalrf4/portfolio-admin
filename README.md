@@ -6,11 +6,15 @@ GitHub Actions publishes immutable GHCR images from `main`. Configure the reposi
 
 ## Integration outbox rollout
 
-Migrations `0019` through `0027` add the durable email and RAG outbox, ingestion leases, idempotency and the per-source revision registry. The registry preserves tombstones independently of outbox retention. Keep its rows. A tombstone lost from both the outbox and RAG documents before backfill cannot be recovered from those tables.
+Migrations `0019` through `0028` add the durable email, Calendar and RAG outbox, ingestion leases, idempotency and the per-source revision registry. The registry preserves tombstones independently of outbox retention. Keep its rows. A tombstone lost from both the outbox and RAG documents before backfill cannot be recovered from those tables.
 
 Migration `0025` reconciles current rows, RAG documents and retained outbox revisions with an explicit time zone. Invalid, zone-less or non-finite revisions stay in the outbox for review. Migration `0026` restricts the registry and helper functions. Migration `0027` captures each delete or rename tombstone when allocated, then publishes successful inserts and updates from the stored row in UTC. Skipped conflicts may leave gaps in revision numbers.
 
-Verify the schema and permissions with the new migrator first. Start Admin and the **updated RAG** service with dispatch stopped. The same cron route handles Telegram, Web Push, email and RAG. Agree on a pause for all four, stop existing callers and check both outboxes when resuming. Confirm service health and the RAG ingest contract before enabling dispatch. Before ownership or schema changes, abort by retaining the previous deployment. After migration, stop dispatch, rerun the new verifier and switch only the Admin runtime. Keep its restricted login, the new schema, migrator, verifier and RAG. An older Admin can still write source rows through owner-run triggers. Queued events wait for the new dispatcher. The old verifier rejects a newer schema.
+Migration `0028` locks a conflicting source row before advancing its registry entry. It rejects new infinite source timestamps, allows legacy invalid rows to be corrected or deleted with a finite revision, validates registry values and indexes processing leases. Preflight stops on an existing non-finite registry entry. Compare source snapshots, retained events and RAG documents before a reviewed repair. Do not reset a watermark or remove outbox history. The constraint validation takes an exclusive registry lock and index creation pauses outbox writes. Drain writers for the entire migration batch. A bulk writer encountering SQLSTATE `40P01` or `40001` must retry the whole transaction from a fresh read.
+
+Use `bun run db:migrate` for every database, including local development. Schema diff tools such as `drizzle-kit push` omit trigger bodies. The `db:push` shortcut has been removed. Seed writes always enqueue source events. The old `--skip-ingest` flag exits before writes. `bun run db:seed --skip-full-ingest` skips only the additional full export, leaving per-source events eligible for dispatch. Use an isolated local database with no dispatcher or provider credentials when rehearsing seed changes.
+
+Verify the schema and permissions with the new migrator first. Start Admin and the **updated RAG** service with dispatch stopped. The same cron route handles Telegram, Web Push, email, Calendar and RAG. Agree on a pause for all five, stop existing callers and check both outboxes when resuming. Confirm service health and the RAG ingest contract before enabling dispatch. Before ownership or schema changes, abort by retaining the previous deployment. After migration, stop dispatch, rerun the new verifier and switch only the Admin runtime. Keep its restricted login, the new schema, migrator, verifier and RAG. An older Admin can still write source rows through owner-run triggers. Queued events wait for the new dispatcher. Keep booking mutations and manual or bulk ingestion paused during rollback. Older Admin images can write Calendar synchronously and omit required source revisions in bulk exports. The old verifier rejects a newer schema.
 
 ### Revision registry migration window
 
@@ -35,6 +39,7 @@ WHERE activity.datname = current_database()
     'public.knowledge_docs'::regclass,
     'public."BlogLink"'::regclass,
     to_regclass('public.integration_outbox'),
+    to_regclass('public.rag_source_revisions'),
     'rag.documents'::regclass,
     'rag.ingestion_runs'::regclass,
     to_regclass('drizzle.__drizzle_migrations')
@@ -95,11 +100,28 @@ COMMIT;
 ```
 
 1. After approval, recheck the inventory, restrict CONNECT and prevent old credentials from reconnecting. Have the DBA apply `ownership.sql` in one transaction with `psql -X -v ON_ERROR_STOP=1 --single-transaction -f ownership.sql` against the approved target. Close the DBA and inventory sessions.
-2. Use the migration login for `TARGET_DB`. Run `DATABASE_URL="$TARGET_DB" bun run db:preflight --isolated-cutover` **before** RAG bootstrap and `db:migrate`. Only the migrator may connect as a non-superuser, and no other client session may remain. The same isolation check runs automatically on preflight while migrations through `0027` are pending. From `0018` onward, preflight and verification check ownership at that journal version. Bootstrap and migration alone skip those checks.
+2. Use the migration login for `TARGET_DB`. Run `DATABASE_URL="$TARGET_DB" bun run db:preflight --isolated-cutover` **before** RAG bootstrap and `db:migrate`. Only the migrator may connect as a non-superuser, and no other client session may remain. The same isolation check runs automatically on preflight while migrations through `0028` are pending. From `0018` onward, preflight and verification check ownership at that journal version. Bootstrap and migration alone skip those checks.
 3. After migration, apply the reviewed object grants as the migration owner in a separate transaction. Close that session and run `DATABASE_URL="$TARGET_DB" bun run db:verify --isolated-cutover` before opening runtime access. For a restore, use the stricter owner and ACL replay procedure below.
-4. With the network still restricted, the DBA can grant both logins direct access using `GRANT CONNECT ON DATABASE :"db" TO :"admin", :"rag";` with the same psql variables. Omit grant options. Keep PUBLIC revoked. Run `DATABASE_URL="$TARGET_DB" bun run db:verify` **without flags** and the two login probes below before startup. Require 28/28 and verified runtime privileges. Stop on any error. Routine preflight permits existing runtime access but rejects PUBLIC CONNECT and grantable runtime CONNECT. Normal verification also requires both direct grants.
+4. With the network still restricted, the DBA can grant both logins direct access using `GRANT CONNECT ON DATABASE :"db" TO :"admin", :"rag";` with the same psql variables. Omit grant options. Keep PUBLIC revoked. Run `DATABASE_URL="$TARGET_DB" bun run db:verify` **without flags** and the two login probes below before startup. Require 29/29 and verified runtime privileges. Stop on any error. Routine preflight permits existing runtime access but rejects PUBLIC CONNECT and grantable runtime CONNECT. Normal verification also requires both direct grants.
 
 `bun run db:test-roles` starts and removes a private loopback PostgreSQL cluster. It needs local PostgreSQL binaries, pgvector, Bun and OpenSSL. It tests real password logins, default and explicit PUBLIC access, stale sessions, inherited and grantable access, legacy source writes, pgvector DML, a draft digest and phased restore with ACL replay.
+
+### Booking delivery and event recovery
+
+Status edits lock one booking and use a new UUID for each transition. A repeated status has no side effects. An unconfigured Calendar leaves confirmation email on the direct outbox path. For a connected Calendar, the status response returns `calendarPending` until the worker stores the links and queues confirmation email in one transaction. Refresh the booking to see the links. The worker holds only that booking row across the bounded Calendar request. A retry uses the same Google event ID and verifies the booking reference after a conflict. Cancellation invalidates a pending confirmation and queues the matching event cancellation. An authorization failure now remains visible in the outbox for reconnection and retry.
+
+One dispatch call admits at most 20 jobs and stops taking new work after 10 seconds. Its final RAG call can take another 45 seconds. Allow time for the notification worker and database work as well. Investigate lease expiry and unexpected delivery counts before retrying. Check both runtime health probes, the authenticated RAG ingest contract and provider availability first.
+
+```sql
+SELECT id, event_type, attempts, created_at FROM public.integration_outbox
+WHERE status = 'dead' ORDER BY created_at;
+```
+
+From the matching Admin checkout or migrator image, use an approved direct database URL with the Admin runtime grants. Run `bun run db:retry-event rag EVENT_ID` for a failed project or blog instead of saving unchanged content. The same command accepts `booking-calendar` after checking the target calendar and existing invitation. For email, verify the provider delivery record first. Only after accepting duplicate-send risk run `bun run db:retry-event email EVENT_ID --allow-duplicate-email`. These commands reset attempts on one matching dead event and retain its key and payload. They reject pending, sent and mismatched rows. They do not start dispatch.
+
+### Analytics overview
+
+The existing numeric `uniqueVisitors` field remains compatible. Check `visitorMetric` before comparing periods. GA4 reports `totalUsers`. Local fallback reports `sessions` and exposes the same count under `uniqueSessions` because the local table has session identifiers only.
 
 ### Contact reply retries
 
@@ -140,4 +162,4 @@ Stop on any failure. Correct unexpected grants or role membership before retryin
 
 The phased restore installs triggers after data load. A data-only restore into an existing schema can enqueue synthetic events. If required, run `pg_restore --dbname="$TARGET_DB" --data-only --disable-triggers --single-transaction "$ARCHIVE"` as a superuser on an isolated target, then repeat the owner migration, permission and runtime checks above. The single transaction restores trigger state on failure. Never bypass triggers with `session_replication_role`.
 
-The disposable trigger/restore proof is `INTEGRATION_OUTBOX_TEST_DATABASE_URL=postgres://.../portfolio_test bun run db:test-outbox`; it requires a loopback test database with pgvector migrations applied and a superuser test role. It covers mixed-version CRUD for projects, knowledge documents and blog links, source recreation after a tombstone, slug rename, concurrency fencing and restore behavior. The route tests discard the response to A, send B and retry A with its original key. They require two outbox entries and B as the latest reply. They also check that an unchanged knowledge save keeps its indexed status and a manual request queues the locked source revision. Run it before changing this migration or trigger behavior.
+Before merging changes to ingestion, booking delivery or outbox migrations, require `bun run db:test-roles` and `INTEGRATION_OUTBOX_TEST_DATABASE_URL='postgres://TEST_USER:TEST_PASSWORD@127.0.0.1:5432/portfolio_test' bun run db:test-outbox`. Use a fresh disposable loopback database with pgvector, all migrations applied, a test superuser and empty outbox, booking settings and About tables. The dispatcher tests stub all external providers and cover a lost Calendar acknowledgement, booking rollback, stale leases, explicit retry and concurrent About saves. It covers mixed-version CRUD for projects, knowledge documents and blog links, source recreation after a tombstone, slug rename, concurrency fencing and restore behavior. The route tests discard the response to A, send B and retry A with its original key. They require two outbox entries and B as the latest reply. They also check that an unchanged knowledge save keeps its indexed status and a manual request queues the locked source revision. Run it before changing this migration or trigger behavior.

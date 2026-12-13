@@ -148,6 +148,9 @@ owner_sql -c 'GRANT INSERT ON rag.chunks TO fixture_rag'
 owner_sql -c 'GRANT CREATE ON SCHEMA public TO fixture_rag'
 must_fail 'Missing or overprivileged' bun run db:preflight
 owner_sql -c 'REVOKE CREATE ON SCHEMA public FROM fixture_rag'
+dba_sql -c 'GRANT USAGE ON SCHEMA public TO fixture_admin WITH GRANT OPTION'
+must_fail 'Missing or overprivileged' bun run db:verify
+dba_sql -c 'REVOKE GRANT OPTION FOR USAGE ON SCHEMA public FROM fixture_admin'
 dba_sql -c 'GRANT USAGE ON SCHEMA rag TO fixture_rag WITH GRANT OPTION'
 must_fail 'Missing or overprivileged' bun run db:verify
 dba_sql -c 'REVOKE GRANT OPTION FOR USAGE ON SCHEMA rag FROM fixture_rag'

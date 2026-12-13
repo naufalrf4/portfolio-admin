@@ -3,7 +3,7 @@ import { serverErrorResponse, successResponse } from '@/lib/api/responses';
 import { dispatchPendingNotifications } from '@/lib/services/notificationDispatch.service';
 import { sendMessage } from '@/lib/services/telegramService';
 import { sendPush } from '@/lib/services/webPushService';
-import { dispatchIntegrationOutbox } from '@/lib/services/integrationOutbox';
+import { dispatchIntegrationOutbox } from '@/lib/services/integrationDispatch';
 
 const CRON_SECRET = process.env.CRON_SECRET;
 
@@ -36,7 +36,7 @@ export async function POST(req: NextRequest) {
       timestamp: new Date().toISOString(),
     });
   } catch {
-    return serverErrorResponse('Failed to dispatch notifications');
+    return serverErrorResponse('Integration outbox dispatch failed');
   }
 }
 

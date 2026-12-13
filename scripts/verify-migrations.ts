@@ -81,12 +81,16 @@ try {
     const last = journal.entries[applied.length - 1]?.idx ?? -1;
     if (ownershipPlan) return printOwnershipPlan(tx, migration, last);
     if (last >= 18) await managedOwnership(tx, last, migration);
+    if (state.registry) {
+      const invalid = await tx`SELECT 1 FROM public.rag_source_revisions WHERE NOT isfinite(source_revision) LIMIT 1`;
+      if (invalid.length) throw new Error('Non-finite RAG source registry entry. Reconcile the affected revisions before migration.');
+    }
     if (isolatedRestore) {
       await tx.file(new URL('./verify-rag-restore-isolation.sql', import.meta.url));
     } else {
       // An initial automatic startup must not migrate the outbox with clients
       // still connected. Subsequent preflight runs allow the two runtime logins.
-      const isolate = isolatedCutover || (preflight && last < 27);
+      const isolate = isolatedCutover || (preflight && applied.length < journal.entries.length);
       await verifyDatabaseAccess(tx, roles, isolate ? 'cutover' : preflight ? 'preflight' : 'startup');
     }
     if (preflight) return;

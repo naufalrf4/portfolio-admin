@@ -25,6 +25,49 @@ const runtimeCheck = new URL('./verify-rag-restore.sql', import.meta.url);
 const aclCheck = new URL('./verify-rag-acl.sql', import.meta.url);
 let concurrentFixtureCommitted = false;
 
+// An absent source leaves only the registry lock to wait on. With a live
+// source, hold its row first so the upsert cannot take the registry ahead of us.
+async function probeInsertLock(registryOnly: boolean) {
+  let insert: Promise<unknown> | undefined;
+  try {
+    await sql.begin(async (holder) => {
+      if (registryOnly) {
+        await holder`
+          INSERT INTO public.rag_source_revisions (source_type, source_ref, source_revision)
+          VALUES ('project', ${concurrentSlug}, '2099-01-01T00:00:00Z')
+        `;
+      } else {
+        await holder`SELECT id FROM public.projects WHERE slug = ${concurrentSlug} FOR UPDATE`;
+      }
+
+      const ready = Promise.withResolvers<number>();
+      insert = sql.begin(async (writer) => {
+        await writer.unsafe("SET LOCAL lock_timeout = '8s'");
+        const [session] = await writer`SELECT pg_backend_pid() AS pid`;
+        ready.resolve(session.pid);
+        await writer`
+          INSERT INTO public.projects (id, title, slug, summary, description, category, "updatedAt")
+          VALUES (${`${projectId}-${registryOnly ? 'first' : 'second'}`}, 'Concurrent recreation',
+                  ${concurrentSlug}, 'summary', 'description', 'test', '2000-01-01')
+          ON CONFLICT (slug) DO UPDATE SET title = excluded.title
+        `;
+      });
+      const pid = await Promise.race([ready.promise, insert.then(() => { throw new Error('Insert skipped the lock'); })]);
+      const deadline = performance.now() + 4_000;
+      while (true) {
+        const [state] = await holder`SELECT pg_backend_pid() = ANY(pg_blocking_pids(${pid})) AS blocked`;
+        if (state.blocked) break;
+        if (performance.now() > deadline) throw new Error('PostgreSQL did not report the expected blocker');
+        await Bun.sleep(10);
+      }
+      if (!registryOnly) await holder`DELETE FROM public.projects WHERE slug = ${concurrentSlug}`;
+    });
+  } finally {
+    await insert;
+  }
+}
+
+
 try {
   const [{ is_superuser: isSuperuser }] = await sql<{ is_superuser: boolean }[]>`
     SELECT current_setting('is_superuser') = 'on' AS is_superuser
@@ -183,11 +226,13 @@ try {
       VALUES (${`${projectId}-recycled-1`}, 'Recycled project', ${recycledSlug}, 'summary', 'description', 'test', '2000-01-01')
     `;
     await tx`DELETE FROM public.projects WHERE slug = ${recycledSlug}`;
-    const [{ tombstoneRevision }] = await tx<{ tombstoneRevision: string }[]>`
+    const [{ tombstoneRevision }] = await tx<{ tombstoneRevision: string | null }[]>`
       SELECT max((payload->>'sourceRevision')::timestamptz)::text AS "tombstoneRevision"
       FROM public.integration_outbox
       WHERE payload->>'sourceType' = 'project' AND payload->>'documentId' = ${recycledSlug}
+        AND payload->>'type' = 'delete'
     `;
+    if (!tombstoneRevision) throw new Error('Deletion must publish a tombstone before recreation');
     await tx`DELETE FROM public.integration_outbox WHERE payload->>'documentId' = ${recycledSlug}`;
     await tx`
       INSERT INTO public.projects (id, title, slug, summary, description, category, "updatedAt")
@@ -211,40 +256,13 @@ try {
     await tx`DELETE FROM public.projects WHERE slug = ${recycledSlug}`;
     await tx`DELETE FROM public.integration_outbox WHERE payload->>'documentId' = ${recycledSlug}`;
 
-    await sql`
-      INSERT INTO public.projects (id, title, slug, summary, description, category, "updatedAt")
-      VALUES (${`${projectId}-concurrent-old`}, 'Concurrent project', ${concurrentSlug}, 'summary', 'description', 'test', now())
-    `;
     concurrentFixtureCommitted = true;
-    let releaseDelete!: () => void;
-    let markDeleteWritten!: () => void;
-    const allowDeleteCommit = new Promise<void>((resolve) => { releaseDelete = resolve; });
-    const deleteWritten = new Promise<void>((resolve) => { markDeleteWritten = resolve; });
-    const deleteTransaction = sql.begin(async (deleteTx) => {
-      await deleteTx`DELETE FROM public.projects WHERE slug = ${concurrentSlug}`;
-      markDeleteWritten();
-      await allowDeleteCommit;
-    });
-    await Promise.race([deleteWritten, deleteTransaction]);
-    let insertFinished = false;
-    let insertError: unknown;
-    const insertTransaction = sql.begin(async (insertTx) => {
-      await insertTx`
-        INSERT INTO public.projects (id, title, slug, summary, description, category, "updatedAt")
-        VALUES (${`${projectId}-concurrent-new`}, 'Concurrent recreation', ${concurrentSlug}, 'summary', 'description', 'test', '2000-01-01')
-      `;
-    }).then(
-      () => { insertFinished = true; },
-      (error: unknown) => { insertError = error; insertFinished = true; },
-    );
-    await Promise.race([insertTransaction, new Promise((resolve) => setTimeout(resolve, 75))]);
-    const insertWaitedForDelete = !insertFinished;
-    releaseDelete();
-    await Promise.all([deleteTransaction, insertTransaction]);
-    if (insertError) throw insertError;
-    if (!insertWaitedForDelete) {
-      throw new Error('Concurrent recreation did not wait for the delete revision lock.');
-    }
+    await probeInsertLock(true);
+    const [registryProbe] = await tx`
+      SELECT "updatedAt" > '2099-01-01T00:00:00Z' AS advanced FROM public.projects WHERE slug = ${concurrentSlug}
+    `;
+    if (!registryProbe?.advanced) throw new Error('Creation ignored a concurrent registry fence');
+    await probeInsertLock(false);
     const concurrentEvents = await tx<{ type: string; sourceRevision: string }[]>`
       SELECT payload->>'type' AS type, payload->>'sourceRevision' AS "sourceRevision"
       FROM public.integration_outbox

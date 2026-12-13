@@ -55,7 +55,8 @@ export function buildNotificationContent(
       return {
         title: `Booking ${data.status}: ${data.name}`,
         body: preview(
-          `${data.previousStatus} → ${data.status} for ${formatJakartaDateKeyLabel(data.date)} at ${data.time} WIB`
+          `${data.previousStatus} → ${data.status}` +
+            (data.date && data.time ? ` for ${formatJakartaDateKeyLabel(data.date)} at ${data.time} WIB` : '')
         ),
         link: '/contacts?tab=bookings',
         level: 'info',

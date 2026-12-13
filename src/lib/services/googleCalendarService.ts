@@ -12,6 +12,7 @@ const GOOGLE_CALENDAR_SCOPES = [
 ] as const;
 
 type BookingCalendarEventInput = {
+  eventId: string;
   booking: {
     id: string;
     name: string;
@@ -77,6 +78,11 @@ export class GoogleCalendarAuthError extends Error {
     super(message);
     this.name = 'GoogleCalendarAuthError';
   }
+}
+
+function googleStatus(error: unknown) {
+  const e = error as { response?: { status?: number }; code?: number | string } | null;
+  return Number(e?.response?.status ?? e?.code);
 }
 
 function isGoogleAuthError(error: unknown): boolean {
@@ -294,7 +300,7 @@ export const googleCalendarService = {
     return listCalendarsWithAuth(client);
   },
 
-  async createBookingEvent({ booking, slot, message, settings }: BookingCalendarEventInput) {
+  async createBookingEvent({ eventId, booking, slot, message, settings }: BookingCalendarEventInput) {
     const client = createOAuthClient();
     const refreshToken = getConfiguredRefreshToken(settings);
     const calendarId = getConfiguredCalendarId(settings);
@@ -317,6 +323,8 @@ export const googleCalendarService = {
         conferenceDataVersion: 1,
         sendUpdates: 'all',
         requestBody: {
+          id: eventId,
+          extendedProperties: { private: { bookingId: booking.id } },
           summary: `Call with ${booking.name}`,
           description: [
             'Booking approved via NaufalRF Portfolio Admin.',
@@ -337,23 +345,27 @@ export const googleCalendarService = {
           attendees: [{ email: booking.email, displayName: booking.name }],
           conferenceData: {
             createRequest: {
-              requestId: `booking-${booking.id}`,
+              requestId: eventId,
               conferenceSolutionKey: {
                 type: 'hangoutsMeet',
               },
             },
           },
         },
-      });
+      }, { timeout: 10_000, retry: false });
     } catch (error) {
-      if (isGoogleAuthError(error)) {
-        throw new GoogleCalendarAuthError();
+      if (isGoogleAuthError(error)) throw new GoogleCalendarAuthError();
+      if (googleStatus(error) !== 409) throw error;
+      // Retry after a lost response. Never use another booking's invitation.
+      response = await calendar.events.get({ calendarId, eventId }, { timeout: 10_000, retry: false });
+      if (response.data.status === 'cancelled' ||
+          response.data.extendedProperties?.private?.bookingId !== booking.id) {
+        throw new Error('Google Calendar event does not match this confirmation.');
       }
-      throw error;
     }
 
     return {
-      eventId: response.data.id || booking.id,
+      eventId,
       calendarUrl: response.data.htmlLink || null,
       meetUrl: getMeetUrl(response.data),
     } satisfies BookingCalendarEventResult;
@@ -365,7 +377,7 @@ export const googleCalendarService = {
     const calendarId = getConfiguredCalendarId(settings);
 
     if (!client || !refreshToken || !calendarId) {
-      return;
+      throw new GoogleCalendarAuthError();
     }
 
     client.setCredentials({ refresh_token: refreshToken });
@@ -378,8 +390,9 @@ export const googleCalendarService = {
         requestBody: {
           status: 'cancelled',
         },
-      });
+      }, { timeout: 10_000, retry: false });
     } catch (error) {
+      if ([404, 410].includes(googleStatus(error))) return;
       if (isGoogleAuthError(error)) {
         throw new GoogleCalendarAuthError();
       }

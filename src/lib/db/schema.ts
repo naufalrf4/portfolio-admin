@@ -17,6 +17,7 @@ import {
   customType,
   uuid,
   primaryKey,
+  check,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
@@ -1058,6 +1059,9 @@ export const integrationOutbox = pgTable(
   (table) => [
     unique('integration_outbox_idempotency_key_unique').on(table.idempotencyKey),
     index('integration_outbox_claim_idx').on(table.status, table.nextAttemptAt, table.createdAt),
+    index('integration_outbox_lease_expiry_idx')
+      .on(table.leaseExpiresAt)
+      .where(sql`${table.status} = 'processing'`),
   ]
 );
 
@@ -1072,5 +1076,8 @@ export const ragSourceRevisions = pgTable(
       mode: 'string',
     }).notNull(),
   },
-  (table) => [primaryKey({ columns: [table.sourceType, table.sourceRef] })]
+  (table) => [
+    primaryKey({ columns: [table.sourceType, table.sourceRef] }),
+    check('rag_source_revisions_finite', sql`isfinite(${table.sourceRevision})`),
+  ]
 );

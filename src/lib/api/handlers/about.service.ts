@@ -1,6 +1,8 @@
 import { db } from '@/lib/db';
 import { aboutMe } from '@/lib/db/schema';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
+import { enqueueIntegrationEvent } from '@/lib/services/integrationOutbox';
 import type { UpdateAboutInput } from '@/lib/validations/about.schema';
 import { createId } from '@paralleldrive/cuid2';
 import { getAboutMeRecord } from '@/lib/api/handlers/about-read.service';
@@ -89,37 +91,27 @@ export class AboutService {
   }
 
   async update(data: UpdateAboutInput) {
-    const result = await db.select().from(aboutMe).limit(1);
-    const existing = result[0];
-    const normalizedData = this.normalizePayload(data, existing?.id);
+    return this.save(data, false);
+  }
 
-    if (!existing) {
-      const [created] = await db.insert(aboutMe).values(normalizedData).returning();
-      return created;
-    }
-
-    const [updated] = await db
-      .update(aboutMe)
-      .set({
-        fullName: normalizedData.fullName,
-        tagline: normalizedData.tagline,
-        roles: normalizedData.roles,
-        shortBio: normalizedData.shortBio,
-        bio: normalizedData.bio,
-        email: normalizedData.email,
-        phone: normalizedData.phone,
-        location: normalizedData.location,
-        avatarUrl: normalizedData.avatarUrl,
-        resumeUrl: normalizedData.resumeUrl,
-        skills: normalizedData.skills,
-        experience: normalizedData.experience,
-        freelanceProfile: normalizedData.freelanceProfile,
-        updatedAt: normalizedData.updatedAt,
-      })
-      .where(eq(aboutMe.id, existing.id))
-      .returning();
-
-    return updated;
+  private async save(data: UpdateAboutInput, createOnly: boolean) {
+    return db.transaction(async (tx) => {
+      // Serialize first writes too. An empty table has no row to lock yet.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('portfolio.about'))`);
+      const [existing] = await tx.select().from(aboutMe).limit(1).for('update');
+      if (existing && createOnly) return existing;
+      const values = this.normalizePayload(data, existing?.id);
+      const [saved] = existing
+        ? await tx.update(aboutMe).set({
+            ...values,
+            updatedAt: sql`greatest(clock_timestamp(), ${aboutMe.updatedAt} + interval '1 millisecond')`,
+          }).where(eq(aboutMe.id, existing.id)).returning()
+        : await tx.insert(aboutMe).values(values).returning();
+      await enqueueIntegrationEvent(tx, {
+        kind: 'rag', type: 'about', sourceRevision: new Date(saved.updatedAt).toISOString(),
+      }, `about:${saved.id}:${randomUUID()}`);
+      return saved;
+    });
   }
 
   private normalizePayload(data: UpdateAboutInput, id = createId()): AboutInsert {
@@ -143,23 +135,16 @@ export class AboutService {
   }
 
   private async createDefault() {
-    const [created] = await db
-      .insert(aboutMe)
-      .values({
-        id: createId(),
-        updatedAt: new Date().toISOString(),
-        fullName: 'Full Name',
-        tagline: 'Your Tagline',
-        email: 'email@example.com',
-        shortBio: '',
-        bio: '',
-        roles: [],
-        skills: [],
-        freelanceProfile: null,
-      })
-      .returning();
-
-    return created;
+    return this.save({
+      fullName: 'Full Name',
+      tagline: 'Your Tagline',
+      email: 'email@example.com',
+      shortBio: '',
+      bio: '',
+      roles: [],
+      skills: [],
+      freelanceProfile: null,
+    }, true);
   }
 }
 

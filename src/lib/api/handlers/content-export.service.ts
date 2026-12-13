@@ -205,7 +205,7 @@ export class ContentExportService {
 
     if (!about) {
       return {
-        sourceRevision: new Date().toISOString(),
+        sourceRevision: new Date(0).toISOString(),
         bio: '',
         skills: [],
         experience: [],

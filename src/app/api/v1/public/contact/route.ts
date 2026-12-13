@@ -93,8 +93,13 @@ export async function POST(request: NextRequest) {
     let settings: typeof contactSettings.$inferSelect | undefined;
     try {
       [settings] = await db.select().from(contactSettings).limit(1);
-    } catch {
-      logger.warn('Contact settings lookup failed; retaining visitor confirmation and skipping admin email');
+    } catch (error) {
+      const cause = error instanceof Error && 'cause' in error && error.cause instanceof Error
+        ? error.cause : error;
+      logger.warn('Contact settings lookup failed. Skipping admin email.', {
+        operation: 'contact.settings',
+        error: cause instanceof Error ? cause.message.split('\n')[0].slice(0, 300) : 'Unknown settings error',
+      });
     }
     const receivedAt = new Date().toLocaleString('en-US', {
       dateStyle: 'full',
