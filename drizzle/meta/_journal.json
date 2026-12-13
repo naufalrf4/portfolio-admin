@@ -169,6 +169,13 @@
       "when": 1797143983931,
       "tag": "0023_reapply_outbox_trigger_fix",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797145318591,
+      "tag": "0024_repair_source_revision_recreation",
+      "breakpoints": true
     }
   ]
 }

@@ -6,7 +6,7 @@ GitHub Actions publishes immutable GHCR images from `main`. Configure the reposi
 
 ## Integration outbox rollout
 
-Migrations `0019_lean_skaar` through `0023_reapply_outbox_trigger_fix` add the durable email/RAG outbox, source-write triggers, the RAG revision fence, ingestion idempotency, fenced recovery of stale ingestion attempts, and a forward repair for databases that already applied the original `0019` trigger. Apply them with the Admin migrator before starting the updated Admin and RAG runtimes. Rollback may switch the Admin runtime image to the prior version while retaining the forward-only schema; do not reverse these migrations. Old Admin runtime code can continue normal source-table writes because the trigger runs as its migration owner and persists outbox rows without granting the runtime role outbox access. Skip the prior image's `db:verify` during rollback because it rejects a newer schema; trigger-created rows wait until the updated dispatcher returns. Roll forward again with the updated Admin and RAG images. Keep the database backup/restore proof as a production rollout prerequisite.
+Migrations `0019_lean_skaar` through `0024_repair_source_revision_recreation` add the durable email/RAG outbox, source-write triggers, the RAG revision fence, ingestion idempotency, fenced recovery of stale ingestion attempts, forward repairs for databases that already applied the original `0019` trigger, and revisions that advance beyond an existing outbox tombstone when a source is re-created. Apply them with the Admin migrator before starting the updated Admin and RAG runtimes. Rollback may switch the Admin runtime image to the prior version while retaining the forward-only schema; do not reverse these migrations. Old Admin runtime code can continue normal source-table writes because the trigger runs as its migration owner and persists outbox rows without granting the runtime role outbox access. Skip the prior image's `db:verify` during rollback because it rejects a newer schema; trigger-created rows wait until the updated dispatcher returns. Roll forward again with the updated Admin and RAG images. Keep the database backup/restore proof as a production rollout prerequisite.
 
 ### Retention decision gap
 
@@ -14,14 +14,14 @@ Outbox payloads include contact and booking email bodies, so they contain person
 
 ### Backup and restore gate
 
-Production backup and restore have not been demonstrated for this schema, so rollout remains blocked until an approved backup is restored in an isolated non-production database and verified. Prefer a fresh isolated target and restore a custom-format archive in PostgreSQL phases, using a superuser or table owner and suppressing archived comments for non-superuser restores:
+Production backup and restore have not been demonstrated for this schema, so rollout remains blocked until an approved backup is restored in an isolated non-production database and verified. Prefer a fresh isolated target and restore a custom-format archive in PostgreSQL phases as the target database owner. For a non-superuser restore, suppress archived ownership and comments:
 
 ```sh
-pg_restore --dbname="$TARGET_DB" --section=pre-data --no-comments "$ARCHIVE"
-pg_restore --dbname="$TARGET_DB" --section=data --no-comments "$ARCHIVE"
-pg_restore --dbname="$TARGET_DB" --section=post-data --no-comments "$ARCHIVE"
+pg_restore --dbname="$TARGET_DB" --section=pre-data --no-owner --no-comments "$ARCHIVE"
+pg_restore --dbname="$TARGET_DB" --section=data --no-owner --no-comments "$ARCHIVE"
+pg_restore --dbname="$TARGET_DB" --section=post-data --no-owner --no-comments "$ARCHIVE"
 ```
 
 This installs source triggers only after archived table data is loaded. A data-only restore into an existing schema with triggers enabled fires RAG enqueue triggers and creates synthetic events. If data-only restore is required, run `pg_restore --dbname="$TARGET_DB" --data-only --disable-triggers --single-transaction "$ARCHIVE"` as a superuser against an isolated target; the single transaction rolls back trigger-state changes if restore fails. Verify all triggers are enabled after success. Never use `session_replication_role` as a shortcut. Verify the restore ordering or trigger-disabled path in isolation, run `bun run db:verify`, and confirm the outbox/RAG tables and constraints. Record the backup timestamp and source version with the deployment evidence. Provision `vector` as a superuser on the isolated target before restoring if the restore role cannot create extensions; do not test restore against production as part of this change.
 
-The disposable trigger/restore proof is `INTEGRATION_OUTBOX_TEST_DATABASE_URL=postgres://.../portfolio_test bun run db:test-outbox`; it requires a loopback test database with pgvector migrations applied and a superuser test role. Run it before changing this migration or trigger behavior.
+The disposable trigger/restore proof is `INTEGRATION_OUTBOX_TEST_DATABASE_URL=postgres://.../portfolio_test bun run db:test-outbox`; it requires a loopback test database with pgvector migrations applied and a superuser test role. It covers source recreation after tombstone as well as rename and restore behavior. Run it before changing this migration or trigger behavior.

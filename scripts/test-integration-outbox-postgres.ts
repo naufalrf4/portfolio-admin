@@ -17,6 +17,7 @@ const runtimeRole = `outbox_runtime_${suffix}`;
 const projectId = `outbox-test-${suffix}`;
 const originalSlug = `outbox-test-${suffix}`;
 const renamedSlug = `outbox-renamed-${suffix}`;
+const recycledSlug = `outbox-recycled-${suffix}`;
 
 try {
   const [{ is_superuser: isSuperuser }] = await sql<{ is_superuser: boolean }[]>`
@@ -61,6 +62,38 @@ try {
     if (mismatchedRevisionCount !== 0) {
       throw new Error('Outbox source revision does not match the revision returned by the content export.');
     }
+
+    await tx`
+      INSERT INTO public.projects (id, title, slug, summary, description, category, "updatedAt")
+      VALUES (${`${projectId}-recycled-1`}, 'Recycled project', ${recycledSlug}, 'summary', 'description', 'test', '2000-01-01')
+    `;
+    await tx`DELETE FROM public.projects WHERE slug = ${recycledSlug}`;
+    const [{ tombstoneRevision }] = await tx<{ tombstoneRevision: string }[]>`
+      SELECT max((payload->>'sourceRevision')::timestamptz)::text AS "tombstoneRevision"
+      FROM public.integration_outbox
+      WHERE payload->>'sourceType' = 'project' AND payload->>'documentId' = ${recycledSlug}
+    `;
+    await tx`
+      INSERT INTO public.projects (id, title, slug, summary, description, category, "updatedAt")
+      VALUES (${`${projectId}-recycled-2`}, 'Recreated project', ${recycledSlug}, 'summary', 'description', 'test', '2000-01-01')
+    `;
+    const [{ recreationRevision }] = await tx<{ recreationRevision: string }[]>`
+      SELECT "updatedAt"::timestamptz::text AS "recreationRevision"
+      FROM public.projects WHERE slug = ${recycledSlug}
+    `;
+    if (Date.parse(recreationRevision) <= Date.parse(tombstoneRevision)) {
+      throw new Error('Recreated source revision did not advance beyond its outbox tombstone.');
+    }
+    const [{ recreationEventRevision }] = await tx<{ recreationEventRevision: string }[]>`
+      SELECT max((payload->>'sourceRevision')::timestamptz)::text AS "recreationEventRevision"
+      FROM public.integration_outbox
+      WHERE payload->>'sourceType' = 'project' AND payload->>'documentId' = ${recycledSlug}
+    `;
+    if (Date.parse(recreationEventRevision) !== Date.parse(recreationRevision)) {
+      throw new Error('Recreation outbox revision diverged from the newly created source row.');
+    }
+    await tx`DELETE FROM public.projects WHERE slug = ${recycledSlug}`;
+    await tx`DELETE FROM public.integration_outbox WHERE payload->>'documentId' = ${recycledSlug}`;
 
     await tx.unsafe(`CREATE TEMP TABLE project_restore_snapshot ON COMMIT DROP AS SELECT * FROM public.projects WHERE id = '${projectId}'`);
     await tx.unsafe(`CREATE TEMP TABLE outbox_restore_snapshot ON COMMIT DROP AS
@@ -165,7 +198,7 @@ try {
     await tx.unsafe(`REVOKE USAGE ON SCHEMA public FROM ${runtimeRole}`);
     await tx.unsafe(`DROP ROLE ${runtimeRole}`);
   });
-  console.log('PostgreSQL outbox checks passed: mixed-version write, slug rename, unsafe data-only restore detection, and trigger-disabled restore.');
+  console.log('PostgreSQL outbox checks passed: mixed-version write, slug rename, recreation after tombstone, unsafe data-only restore detection, and trigger-disabled restore.');
 } finally {
   await sql.end();
 }
