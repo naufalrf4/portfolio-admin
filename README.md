@@ -10,7 +10,7 @@ Migrations `0019` through `0027` add the durable email and RAG outbox, ingestion
 
 Migration `0025` reconciles current rows, RAG documents and retained outbox revisions with an explicit time zone. Invalid, zone-less or non-finite revisions stay in the outbox for review. Migration `0026` restricts the registry and helper functions. Migration `0027` captures each delete or rename tombstone when allocated, then publishes successful inserts and updates from the stored row in UTC. Skipped conflicts may leave gaps in revision numbers.
 
-Verify the schema and permissions with the new migrator first. Start the **updated RAG** service, confirm readiness, then start the updated Admin runtime and enable dispatch. To roll back, switch only the Admin runtime. Keep the new schema, migrator, verifier and RAG. An older Admin can still write source rows through owner-run triggers. Queued events wait for the new dispatcher. The old verifier rejects a newer schema.
+Verify the schema and permissions with the new migrator first. Start Admin and the **updated RAG** service with dispatch stopped. Confirm both are healthy before enabling dispatch. To roll back, stop dispatch, rerun the new verifier and switch only the Admin runtime. Keep its restricted login, the new schema, migrator, verifier and RAG. An older Admin can still write source rows through owner-run triggers. Queued events wait for the new dispatcher. The old verifier rejects a newer schema.
 
 ### Revision registry migration window
 
@@ -43,22 +43,37 @@ WHERE activity.datname = current_database()
 ORDER BY activity.xact_start;
 ```
 
-Let old transactions finish, repeat the preflight and run `bun run db:migrate`. On timeout or SIGTERM, hold the rollout, confirm the migrator session has ended and run the new verifier. Retry if entries are pending. Drizzle skips journaled versions of `0025`. Migration `0027` repairs the triggers for those installations. If a draft already backfilled a zone-less revision, review affected registry entries against trusted source history before rollout. Never lower a watermark automatically.
+Let old transactions finish and repeat the [preflight](#permission-gate-for-upgrades-and-restores) before running `bun run db:migrate`. On timeout or SIGTERM, hold the rollout, confirm the migrator session has ended and rerun preflight before retrying.
+
+On every target including staging, inspect `SELECT created_at, hash FROM drizzle.__drizzle_migrations WHERE created_at = 1797146586121` if the journal exists. Both checks compare the stored digest with SHA-256 of the packaged `0025` file. Earlier drafts include hashes starting with `7127eb83`, `5888de72`, `5b662059` and `f1746ab9`. A mismatch or a registry without the corresponding journal entry blocks rollout. Drizzle skips recorded migrations. Replacing triggers in `0027` cannot undo a bad backfill. Preserve the copy, compare affected watermarks with source history, retained events and RAG documents, then request a reviewed forward repair. Never rewrite the journal or lower revisions automatically.
 
 To test backfill on a disposable loopback copy at `0024` whose name contains `test`, run `psql -X "$TEST_DATABASE_URL" -f scripts/test-migration-0025.sql`. The probe runs the actual migration against valid and invalid timestamps and rolls back its changes.
 
 ### Permission gate for upgrades and restores
 
-Run the new migrator's `db:verify` against the target as owner after applying the intended grants. Export `ADMIN_APP_ROLE` and `RAG_APP_ROLE` as the two distinct runtime login names. The current Admin dispatcher needs SELECT, INSERT and UPDATE on `public.integration_outbox`. Grant these directly to that role without grant options. RAG and a separate legacy source-only role require no outbox access. Keep function execution, trigger management, registry writes and outbox deletion with the owner. Never run a runtime as the owner or a superuser.
+Use three direct PostgreSQL logins without elevated attributes or role memberships. Require owner approval for provisioning, changes to ownership or grants, credentials and cutover. Rehearse against an isolated restore first. Keep the previous shared login and all service clients disconnected during cutover.
+
+| Login | Use | Required access |
+| --- | --- | --- |
+| `MIGRATION_ROLE` | Admin preflight, migration, verification and one-shot RAG bootstrap | CREATE on the database and public schema. Own the managed objects including the Drizzle journal, RAG tables and trigger functions. Have the DBA install pgvector in public. |
+| `ADMIN_APP_ROLE` | Current or previous Admin runtime | App table grants including SELECT, INSERT and UPDATE on the integration outbox. No registry, RAG or journal access. |
+| `RAG_APP_ROLE` | RAG runtime | USAGE on public for pgvector and on rag for its four tables. No Admin table or journal access. |
+
+Inventory existing owners and [effective privileges](https://www.postgresql.org/docs/current/functions-info.html#FUNCTIONS-INFO-ACCESS-TABLE) before changing any grants. Scope ownership transfers to reviewed application objects. Avoid blanket ownership transfers, broad default privileges and grant options. Review any PUBLIC CREATE grant on older databases. Neither runtime may own managed objects or create objects in the application schemas. Keep the database and secret store unchanged until the owner authorizes the plan.
+
+Use the migration login for `TARGET_DB`. Set the three role names in the migrator environment. Use simple lower-case login names. `db:role-plan` prints a [grant](https://www.postgresql.org/docs/current/ddl-priv.html) proposal offline. No command below provisions roles or executes the proposed SQL.
 
 ```sh
 set -eu
-: "${ADMIN_APP_ROLE:?Admin login required}" "${RAG_APP_ROLE:?RAG login required}"
-export ADMIN_APP_ROLE RAG_APP_ROLE
-DATABASE_URL="$TARGET_DB" bun run db:verify
+: "${MIGRATION_ROLE:?migration login required}" "${ADMIN_APP_ROLE:?Admin login required}" "${RAG_APP_ROLE:?RAG login required}"
+export MIGRATION_ROLE ADMIN_APP_ROLE RAG_APP_ROLE
+DATABASE_URL="$TARGET_DB" bun run db:preflight
+bun run db:role-plan > reviewed-grants.sql
 ```
 
-Require verification through `0027` **and** the message `Admin and RAG runtime privileges verified`. Without both names the verifier checks the journal and protected object grants only, allowing an owner-only test database. It rejects undeclared outbox grants. Stop on unexpected grants, role membership, disabled triggers or trigger filters. Resolve the cause and retry before starting services.
+Run preflight **before** RAG bootstrap and `db:migrate`. Neither raw command checks roles. With services still stopped after migration, have the owner apply the approved grants in one transaction. The first cutover needs this separate step for newly created tables. Keep the network closed while granting CONNECT to the two runtimes. Run `DATABASE_URL="$TARGET_DB" bun run db:verify` and the two login probes below before startup. Require verification through `0027` and the message `Admin and RAG runtime privileges verified`. Stop on any error. Changes to runtime queries may require an explicit update to the table list in `scripts/runtime-roles.ts`.
+
+`bun run db:test-roles` starts and removes a private loopback PostgreSQL cluster. It needs local PostgreSQL binaries, pgvector, Bun and OpenSSL. It tests real password logins, legacy source writes, pgvector DML, denied operations, incorrect roles and grants, a draft digest and phased restore with ACL replay.
 
 ### Contact reply retries
 
@@ -70,7 +85,7 @@ Outbox payloads include contact and booking email bodies, so they contain person
 
 ### Backup and restore gate
 
-Production rollout remains blocked until an approved backup is restored and verified in isolation. Set `TARGET_DB` to the restore owner's URL for a fresh, private database. Preinstall pgvector if needed. Before any import, revoke CONNECT on the target database from PUBLIC and all non-owner logins, and confirm there are no other clients. Keep network access restricted throughout, including for superusers. The isolation check below fails if PUBLIC or any other non-superuser login can connect. If a runtime had access during restore, discard the isolated copy and repeat from the trusted backup. Revocation alone cannot repair a modified registry.
+Production rollout remains blocked until an approved backup is restored and verified in isolation. Use a fresh, private database owned by the migration login, export the three role names above and set `TARGET_DB` to the owner's direct URL. Preinstall pgvector in public. Before any import, revoke CONNECT on the target database from PUBLIC and all non-owner logins, and confirm there are no other clients. Keep network access restricted throughout, including for superusers. The isolation check rejects a non-owner session or any other non-superuser login with CONNECT. If a runtime had access during restore, discard the isolated copy and repeat from the trusted backup. Revocation alone cannot repair a modified registry.
 
 The commands omit ownership, comments and ACLs so a restore can succeed without source roles. **`--no-acl` removes archived revocations.** Replay the idempotent `0026` revocations even when already journaled. Drizzle skips journaled migrations.
 
@@ -80,15 +95,17 @@ psql -X -v ON_ERROR_STOP=1 "$TARGET_DB" -f scripts/verify-rag-restore-isolation.
 pg_restore --dbname="$TARGET_DB" --section=pre-data --exit-on-error --no-owner --no-comments --no-acl "$ARCHIVE"
 pg_restore --dbname="$TARGET_DB" --section=data --exit-on-error --no-owner --no-comments --no-acl "$ARCHIVE"
 pg_restore --dbname="$TARGET_DB" --section=post-data --exit-on-error --no-owner --no-comments --no-acl "$ARCHIVE"
+DATABASE_URL="$TARGET_DB" bun run db:preflight
 DATABASE_URL="$TARGET_DB" bun run db:migrate
 psql -X --single-transaction -v ON_ERROR_STOP=1 "$TARGET_DB" -f drizzle/0026_restrict_rag_revision_access.sql
 psql -X -v ON_ERROR_STOP=1 "$TARGET_DB" -f scripts/verify-rag-restore-isolation.sql
 ```
 
-With CONNECT still restricted, apply the intended object grants and run the [permission gate](#permission-gate-for-upgrades-and-restores). Compare registry rows, event IDs and payloads with the backup. Only after these checks pass, grant CONNECT to the two runtime logins. Keep services stopped while checking their actual connections. Set `ADMIN_APP_DB` and `RAG_APP_DB` to the same isolated database using the respective runtime logins.
+With CONNECT still restricted, apply the approved object grants and run `DATABASE_URL="$TARGET_DB" bun run db:verify-restore`. It checks isolation instead of requiring runtime CONNECT. Compare registry rows, event IDs and payloads with the backup. Only after these checks pass, grant CONNECT to the two runtime logins. Keep services stopped while checking their actual connections. Set `ADMIN_APP_DB` and `RAG_APP_DB` to the same isolated database using the respective runtime logins.
 
 ```sh
 set -eu
+DATABASE_URL="$TARGET_DB" bun run db:verify
 psql -X -v ON_ERROR_STOP=1 "$ADMIN_APP_DB" -c "SET portfolio.runtime = 'admin'" -f scripts/verify-rag-restore.sql
 psql -X -v ON_ERROR_STOP=1 "$RAG_APP_DB" -c "SET portfolio.runtime = 'rag'" -f scripts/verify-rag-restore.sql
 ```

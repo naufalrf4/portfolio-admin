@@ -1,0 +1,119 @@
+import type { TransactionSql } from 'postgres';
+
+// Only the service tables used by the current runtimes and the previous Admin.
+// Keep the operator's grant proposal and the effective privilege check together.
+const access = {
+  admin: {
+    'SELECT, INSERT, UPDATE, DELETE': [
+      'chat_logs', 'profile_links', 'knowledge_docs', 'booking_availability', 'project_images',
+      'booking_slots', 'anonymous_messages', 'bookings', 'contact_forms', 'guestbook_entries',
+      'projects', 'BlogLink', 'achievements', 'notification_channels', 'notifications',
+      'push_subscriptions', 'notification_outbox',
+    ],
+    'SELECT, INSERT, UPDATE': [
+      'users', 'contact_settings', 'booking_settings', 'AboutMe', 'llm_settings',
+      'log_settings', 'notification_preferences', 'integration_outbox',
+    ],
+    'SELECT, INSERT': ['analytics_events'],
+    'SELECT, INSERT, DELETE': ['app_logs'],
+  },
+  rag: {
+    'SELECT, INSERT, UPDATE': ['documents', 'ingestion_runs'],
+    'SELECT, INSERT, DELETE': ['chunks'],
+    'SELECT, INSERT, UPDATE, DELETE': ['staged_actions'],
+  },
+};
+
+export function runtimeRoles() {
+  const admin = process.env.ADMIN_APP_ROLE;
+  const rag = process.env.RAG_APP_ROLE;
+  const valid = /^[a-z_][a-z0-9_-]{0,62}$/;
+  if (!admin || !rag || admin === rag || !valid.test(admin) || !valid.test(rag)) {
+    throw new Error('Provide distinct ADMIN_APP_ROLE and RAG_APP_ROLE login names.');
+  }
+  return { admin, rag };
+}
+
+export async function verifyLogins(tx: TransactionSql, roles: ReturnType<typeof runtimeRoles>) {
+  const [owner] = await tx`
+    SELECT current_user AS name, session_user AS login,
+      has_database_privilege(current_user, current_database(), 'CREATE') AS can_create,
+      has_schema_privilege(current_user, 'public', 'CREATE') AS can_migrate
+  `;
+  if (!owner || owner.name !== owner.login || !owner.can_create || !owner.can_migrate ||
+      owner.name !== process.env.MIGRATION_ROLE ||
+      [roles.admin, roles.rag].includes(owner.name)) {
+    throw new Error('Use a dedicated migration login with CREATE on the database and public schema.');
+  }
+  for (const login of [owner.name, roles.admin, roles.rag]) {
+    const [role] = await tx`
+      SELECT rolcanlogin AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)
+        AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid) AS dedicated,
+        has_database_privilege(r.oid, current_database(), 'CREATE') OR EXISTS (
+          SELECT 1 FROM pg_database WHERE datname = current_database() AND datdba = r.oid
+        ) OR EXISTS (
+          SELECT 1 FROM pg_namespace n WHERE nspname IN ('public','drizzle','rag') AND (
+            n.nspowner = r.oid OR has_schema_privilege(r.oid, n.oid, 'CREATE')
+            OR EXISTS (SELECT 1 FROM pg_class WHERE relnamespace = n.oid AND relowner = r.oid)
+            OR EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = n.oid AND proowner = r.oid)
+          )
+        ) AS ddl
+      FROM pg_roles AS r WHERE rolname::text = ${login}
+    `;
+    if (!role?.dedicated || (login !== owner.name && role.ddl)) {
+      throw new Error(`Missing or overprivileged database login: ${login}`);
+    }
+  }
+}
+
+export async function verifyTableAccess(tx: TransactionSql, kind: keyof typeof access, login: string) {
+  const schema = kind === 'admin' ? 'public' : 'rag';
+  // RAG needs public for pgvector types and operators, never Admin table rights.
+  const [usage] = await tx`
+    SELECT has_schema_privilege(${login}, 'public', 'USAGE')
+       AND has_schema_privilege(${login}, ${schema}, 'USAGE') AS allowed
+  `;
+  if (!usage?.allowed) throw new Error(`Missing schema USAGE for ${login}`);
+
+  const expected = new Set<string>();
+  for (const [privileges, tables] of Object.entries(access[kind])) {
+    for (const table of tables) {
+      for (const privilege of privileges.split(', ')) expected.add(`${schema}.${table} ${privilege}`);
+    }
+  }
+  // Memberships are rejected above. Include PUBLIC and column grants, which a
+  // table-only has_table_privilege check would miss. A column grant cannot
+  // satisfy a required table-wide grant.
+  const grants = await tx`
+    SELECT n.nspname, c.relname, a.privilege_type, a.is_grantable, g.is_column
+    FROM pg_roles r CROSS JOIN pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL (
+      SELECT coalesce(c.relacl, acldefault('r', c.relowner)) AS permissions, false AS is_column
+      UNION ALL
+      SELECT attacl, true FROM pg_attribute WHERE attrelid = c.oid AND attacl IS NOT NULL
+    ) g CROSS JOIN LATERAL aclexplode(g.permissions) a
+    WHERE r.rolname::text = ${login} AND n.nspname IN ('public', 'rag', 'drizzle')
+      AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') AND a.grantee IN (0, r.oid)
+  `;
+  for (const grant of grants) {
+    const key = `${grant.nspname}.${grant.relname} ${grant.privilege_type}`;
+    if (grant.is_grantable || grant.is_column || !expected.delete(key)) {
+      throw new Error(`Unexpected access for ${login}: ${key}`);
+    }
+  }
+  if (expected.size) throw new Error(`Missing access for ${login}: ${[...expected].join(', ')}`);
+}
+
+if (import.meta.main) {
+  // Print a reviewable proposal only. This command never connects to a database.
+  const roles = runtimeRoles();
+  console.log(`GRANT USAGE ON SCHEMA public TO "${roles.rag}";`);
+  for (const kind of ['admin', 'rag'] as const) {
+    const schema = kind === 'admin' ? 'public' : 'rag';
+    console.log(`GRANT USAGE ON SCHEMA ${schema} TO "${roles[kind]}";`);
+    for (const [privileges, tables] of Object.entries(access[kind])) {
+      const names = tables.map((table) => `${schema}."${table}"`).join(', ');
+      console.log(`GRANT ${privileges} ON TABLE ${names} TO "${roles[kind]}";`);
+    }
+  }
+}

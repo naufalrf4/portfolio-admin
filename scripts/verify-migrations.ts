@@ -1,6 +1,9 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import postgres from 'postgres';
+import { withMigrationLockTimeout } from './migration-connection';
+import { runtimeRoles, verifyLogins, verifyTableAccess } from './runtime-roles';
 
 // Compares the drizzle journal on disk against drizzle.__drizzle_migrations in
 // the database. A migration that exists in git but never reached the database is
@@ -27,60 +30,69 @@ if (!databaseUrl) {
 
 const journalPath = join(import.meta.dir, '..', 'drizzle', 'meta', '_journal.json');
 const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as Journal;
-const sql = postgres(databaseUrl, { max: 1, onnotice: () => {} });
+const sql = postgres(withMigrationLockTimeout(databaseUrl), { max: 1, onnotice: () => {} });
+const preflight = process.argv.includes('--preflight');
+const isolatedRestore = process.argv.includes('--isolated-restore');
 
 try {
-  const applied = await sql<{ readonly created_at: string }[]>`
-    select created_at from drizzle.__drizzle_migrations order by created_at asc
-  `;
-
-  const appliedStamps = new Set(applied.map((row) => String(row.created_at)));
-  const pending = journal.entries.filter((entry) => !appliedStamps.has(String(entry.when)));
-
-  console.log(`migrations on disk: ${journal.entries.length}`);
-  console.log(`migrations applied : ${applied.length}`);
-
-  if (pending.length > 0) {
-    console.error('');
-    console.error(`db:verify FAILED: ${pending.length} migration(s) never applied:`);
-    for (const entry of pending) {
-      console.error(`  - ${String(entry.idx).padStart(4, '0')} ${entry.tag}`);
-    }
-    console.error('');
-    console.error('Run `bun run db:migrate` against this database before serving traffic.');
-    process.exit(1);
-  }
-
-  if (applied.length > journal.entries.length) {
-    console.error('');
-    console.error('db:verify FAILED: the database is AHEAD of this checkout.');
-    console.error('This deploy would run older code against a newer schema.');
-    process.exit(1);
-  }
-
-  const adminRole = process.env.ADMIN_APP_ROLE ?? '';
-  const ragRole = process.env.RAG_APP_ROLE ?? '';
-  if (Boolean(adminRole) !== Boolean(ragRole) || (adminRole && adminRole === ragRole)) {
-    throw new Error('Supply separate ADMIN_APP_ROLE and RAG_APP_ROLE names together.');
-  }
-
-  await sql.begin(async (tx) => {
-    await tx`SELECT set_config('portfolio.admin_role', ${adminRole}, true)`;
-    await tx.file(new URL('./verify-rag-acl.sql', import.meta.url));
-    if (adminRole && ragRole) {
-      for (const [role, kind] of [[adminRole, 'admin'], [ragRole, 'rag']] as const) {
-        await tx`SELECT set_config('portfolio.checked_role', ${role}, true),
-                        set_config('portfolio.runtime', ${kind}, true)`;
-        await tx.file(new URL('./verify-rag-restore.sql', import.meta.url));
+  const roles = runtimeRoles();
+  await sql.begin('read only', async (tx) => {
+    await verifyLogins(tx, roles);
+    const [state] = await tx`
+      SELECT to_regclass('drizzle.__drizzle_migrations') IS NOT NULL AS journal,
+             to_regclass('public.rag_source_revisions') IS NOT NULL AS registry,
+             EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector'
+                     AND extnamespace = 'public'::regnamespace) AS vector,
+             current_setting('server_version_num')::int >= 140000 AS supported
+    `;
+    if (!state?.supported) throw new Error('Migration requires PostgreSQL 14 or later.');
+    if (!state.vector) throw new Error('Have the database administrator install pgvector in public before rollout.');
+    const applied = state.journal
+      ? await tx<{ created_at: string; hash: string }[]>`
+          SELECT created_at, hash FROM drizzle.__drizzle_migrations ORDER BY created_at
+        `
+      : [];
+    console.log(`Migrations applied: ${applied.length}/${journal.entries.length}`);
+    if (applied.length > journal.entries.length) throw new Error('Database is ahead of this checkout.');
+    for (const [index, row] of applied.entries()) {
+      const entry = journal.entries[index];
+      if (!entry || String(row.created_at) !== String(entry.when)) {
+        throw new Error(`Unexpected migration history at position ${index}. Stop and inspect the journal.`);
+      }
+      if (entry.idx === 25) {
+        const file = join(import.meta.dir, '..', 'drizzle', `${entry.tag}.sql`);
+        const hash = createHash('sha256').update(readFileSync(file)).digest('hex');
+        if (row.hash !== hash) {
+          throw new Error('Draft or unknown 0025 hash. Review the registry and retained revisions before a forward repair.');
+        }
       }
     }
+    if (state.registry !== (applied.length > 25)) {
+      throw new Error('Revision registry and 0025 journal entry disagree.');
+    }
+    if (preflight) return;
+    if (applied.length < journal.entries.length) {
+      throw new Error(`Pending migrations starting at ${journal.entries[applied.length]?.tag}. Run db:migrate.`);
+    }
+    if (isolatedRestore) {
+      await tx.file(new URL('./verify-rag-restore-isolation.sql', import.meta.url));
+    } else {
+      const [access] = await tx`
+        SELECT has_database_privilege(${roles.admin}, current_database(), 'CONNECT')
+           AND has_database_privilege(${roles.rag}, current_database(), 'CONNECT') AS allowed
+      `;
+      if (!access?.allowed) throw new Error('Both runtime logins need CONNECT before startup.');
+    }
+    await tx`SELECT set_config('portfolio.admin_role', ${roles.admin}, true)`;
+    await tx.file(new URL('./verify-rag-acl.sql', import.meta.url));
+    for (const kind of ['admin', 'rag'] as const) {
+      await tx`SELECT set_config('portfolio.checked_role', ${roles[kind]}, true),
+                      set_config('portfolio.runtime', ${kind}, true)`;
+      await tx.file(new URL('./verify-rag-restore.sql', import.meta.url));
+      await verifyTableAccess(tx, kind, roles[kind]);
+    }
   });
-  console.log('db:verify ok: migration journal and protected object ACLs match');
-  if (adminRole) {
-    console.log('Admin and RAG runtime privileges verified');
-  } else {
-    console.warn('Runtime roles not checked. Set ADMIN_APP_ROLE and RAG_APP_ROLE before rollout.');
-  }
+  console.log(preflight ? 'Migration preflight passed' : 'db:verify ok: Admin and RAG runtime privileges verified');
 } catch (error) {
   console.error('db:verify FAILED:', error instanceof Error ? error.message : 'Database verification failed');
   process.exitCode = 1;

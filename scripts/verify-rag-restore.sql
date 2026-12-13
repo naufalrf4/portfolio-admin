@@ -3,10 +3,13 @@ DO $$
 DECLARE
 	fn regprocedure;
 	runtime_role text := coalesce(nullif(current_setting('portfolio.checked_role', true), ''), current_user);
-	is_admin boolean := coalesce(current_setting('portfolio.runtime', true) = 'admin', false);
+	runtime_kind text := current_setting('portfolio.runtime', true);
 BEGIN
-	IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname::text = runtime_role) THEN
-		RAISE EXCEPTION 'Unknown runtime role %', runtime_role;
+	IF runtime_kind IS NULL OR runtime_kind NOT IN ('admin', 'rag') THEN
+		RAISE EXCEPTION 'Set portfolio.runtime to admin or rag';
+	END IF;
+	IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname::text = runtime_role AND rolcanlogin) THEN
+		RAISE EXCEPTION 'Unknown or non-login runtime role %', runtime_role;
 	END IF;
 	IF runtime_role <> current_user AND NOT EXISTS (
 		SELECT 1 FROM pg_class WHERE oid = 'public.rag_source_revisions'::regclass
@@ -38,7 +41,7 @@ BEGIN
 		) THEN
 		RAISE EXCEPTION 'Runtime role % has excessive outbox or registry access', runtime_role;
 	END IF;
-	IF is_admin THEN
+	IF runtime_kind = 'admin' THEN
 		IF NOT (has_table_privilege(runtime_role, 'public.integration_outbox', 'SELECT')
 			AND has_table_privilege(runtime_role, 'public.integration_outbox', 'INSERT')
 			AND has_table_privilege(runtime_role, 'public.integration_outbox', 'UPDATE')) THEN
@@ -66,11 +69,12 @@ BEGIN
 		                   ('public.enqueue_rag_content_change()'::regprocedure, 21)) AS expected(fn, trigger_type)
 		WHERE NOT EXISTS (
 			SELECT 1 FROM pg_catalog.pg_trigger
-			WHERE tgrelid = source.rel AND tgfoid = expected.fn
+			WHERE tgrelid = source.rel AND tgfoid = expected.fn AND NOT tgisinternal AND tgnargs = 0
 				-- BEFORE insert/update/delete records tombstones. AFTER insert/update emits stored rows.
 				AND tgtype = expected.trigger_type AND tgenabled IN ('O', 'A')
 				AND tgqual IS NULL AND cardinality(tgattr) = 0
-		)
+		) OR (SELECT count(*) FROM pg_catalog.pg_trigger
+			WHERE tgrelid = source.rel AND NOT tgisinternal) <> 2
 	) THEN
 		RAISE EXCEPTION 'A source revision or outbox trigger is missing, disabled or misconfigured';
 	END IF;

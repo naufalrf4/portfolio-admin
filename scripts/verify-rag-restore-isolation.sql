@@ -2,6 +2,11 @@
 -- No changes here: an operator must provision the isolated target explicitly.
 DO $$
 BEGIN
+	IF current_user <> session_user OR NOT EXISTS (
+		SELECT 1 FROM pg_database WHERE datname = current_database() AND datdba = current_user::regrole
+	) THEN
+		RAISE EXCEPTION 'Connect directly as the restore database owner';
+	END IF;
 	IF EXISTS (
 		SELECT 1 FROM pg_database AS db
 		CROSS JOIN LATERAL aclexplode(coalesce(db.datacl, acldefault('d', db.datdba))) AS acl

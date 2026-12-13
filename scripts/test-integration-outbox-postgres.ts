@@ -34,7 +34,7 @@ try {
   }
 
   await sql.begin(async (tx) => {
-    await tx.unsafe(`CREATE ROLE ${runtimeRole} NOLOGIN`);
+    await tx.unsafe(`CREATE ROLE ${runtimeRole} LOGIN`);
     await tx.unsafe(`GRANT USAGE ON SCHEMA public TO ${runtimeRole}`);
     await tx.unsafe(`GRANT SELECT, INSERT, UPDATE, DELETE ON public.projects TO ${runtimeRole}`);
     await tx.unsafe(`GRANT SELECT, INSERT, UPDATE, DELETE ON public.knowledge_docs TO ${runtimeRole}`);
@@ -56,6 +56,12 @@ try {
     };
     await tx`SELECT set_config('portfolio.admin_role', ${process.env.ADMIN_APP_ROLE ?? ''}, true)`;
     await tx.file(aclCheck);
+    await expectRejected("SET LOCAL portfolio.runtime = 'admn'", runtimeCheck, 'Set portfolio.runtime');
+    await tx.unsafe("SET LOCAL portfolio.runtime = 'rag'");
+    await expectRejected(`ALTER ROLE ${runtimeRole} NOLOGIN`, runtimeCheck, 'non-login runtime role');
+    await expectRejected(`CREATE TRIGGER extra_outbox AFTER INSERT OR UPDATE ON public.projects
+      FOR EACH ROW WHEN (false) EXECUTE FUNCTION public.enqueue_rag_content_change()`,
+    runtimeCheck, 'misconfigured');
     await expectRejected(`GRANT EXECUTE ON FUNCTION public.advance_rag_source_revision(text,text,timestamptz) TO ${runtimeRole}`,
       aclCheck, 'Non-owner EXECUTE');
     await expectRejected(`GRANT UPDATE (source_revision) ON public.rag_source_revisions TO ${runtimeRole}`,
