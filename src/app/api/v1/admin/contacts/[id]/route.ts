@@ -1,8 +1,12 @@
 import { NextRequest } from 'next/server';
+import { eq } from 'drizzle-orm';
 import { withAdminAuth } from '@/lib/api/middleware/auth';
 import { contactsService } from '@/lib/api/handlers/contacts.service';
-import { emailService } from '@/lib/services/emailService';
 import { EMAIL_CONFIG } from '@/lib/email/config';
+import { contactReplyTemplate } from '@/lib/email/templates';
+import { db } from '@/lib/db';
+import { contactForms } from '@/lib/db/schema';
+import { enqueueIntegrationEvent } from '@/lib/services/integrationOutbox';
 import {
   successResponse,
   notFoundResponse,
@@ -59,14 +63,6 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
           : {};
 
       if (validation.data.replySubject && validation.data.replyMessage) {
-        await emailService.sendContactReply(exists.email, {
-          name: exists.name,
-          replySubject: validation.data.replySubject,
-          replyMessage: validation.data.replyMessage,
-          originalMessage: exists.message,
-          dashboardLink: EMAIL_CONFIG.publicSiteUrl,
-        });
-
         nextMetadata = {
           ...nextMetadata,
           reply: {
@@ -90,7 +86,35 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
         updatePayload.metadata = nextMetadata;
       }
 
-      const contact = await contactsService.update(id, updatePayload);
+      const contact =
+        validation.data.replySubject && validation.data.replyMessage
+          ? await db.transaction(async (tx) => {
+              const reply = {
+                name: exists.name,
+                replySubject: validation.data.replySubject!,
+                replyMessage: validation.data.replyMessage!,
+                originalMessage: exists.message,
+                dashboardLink: EMAIL_CONFIG.publicSiteUrl,
+              };
+              await enqueueIntegrationEvent(
+                tx,
+                {
+                  kind: 'email',
+                  to: exists.email,
+                  subject: reply.replySubject,
+                  html: contactReplyTemplate(reply),
+                },
+                `contact-reply:${id}:${await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${reply.replySubject}\n${reply.replyMessage}`)).then((hash) => Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join(''))}`
+              );
+              const [updated] = await tx
+                .update(contactForms)
+                .set({ ...updatePayload, updatedAt: new Date().toISOString() })
+                .where(eq(contactForms.id, id))
+                .returning();
+              if (!updated) throw new Error('Contact not found');
+              return updated;
+            })
+          : await contactsService.update(id, updatePayload);
       return successResponse(contact, 'Contact updated successfully');
     } catch {
       return serverErrorResponse();

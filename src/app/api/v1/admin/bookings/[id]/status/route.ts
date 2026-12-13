@@ -10,14 +10,14 @@ import {
   serverErrorResponse,
 } from '@/lib/api/responses';
 import { withAdminAuth } from '@/lib/api/middleware/auth';
-import { emailService } from '@/lib/services/emailService';
+import { bookingConfirmedTemplate, bookingRejectedTemplate } from '@/lib/email/templates';
+import { enqueueIntegrationEvent } from '@/lib/services/integrationOutbox';
 import {
   googleCalendarService,
   GoogleCalendarAuthError,
 } from '@/lib/services/googleCalendarService';
 import { bookingSettingsService } from '@/lib/api/handlers/booking-settings.service';
 import { notificationService } from '@/lib/services/notificationService';
-import { logger } from '@/lib/utils/logger';
 import { formatJakartaDateKeyLabel } from '@/lib/utils/date';
 import { canApplyBookingStatus } from '@/lib/api/handlers/booking-status-policy';
 
@@ -101,19 +101,17 @@ export async function PUT(request: NextRequest, context: RouteContext) {
         updatedAt: now,
         metadata: nextMetadata,
       };
-      const [updated] = await db
-        .update(bookings)
-        .set(updateData)
-        .where(eq(bookings.id, id))
-        .returning();
-
       const dateFormatted = slot ? formatJakartaDateKeyLabel(slot.date) : '';
-
-      try {
+      const updated = await db.transaction(async (tx) => {
+        const [saved] = await tx
+          .update(bookings)
+          .set(updateData)
+          .where(eq(bookings.id, id))
+          .returning();
         if (parsed.data.status === 'CONFIRMED' && slot) {
-          await emailService.sendBookingConfirmed(updated.email, {
-            bookingId: updated.id,
-            name: updated.name,
+          const email = {
+            bookingId: saved.id,
+            name: saved.name,
             date: dateFormatted,
             time: slot.time,
             duration: slot.duration,
@@ -121,21 +119,40 @@ export async function PUT(request: NextRequest, context: RouteContext) {
             calendarUrl: calendarEvent?.calendarUrl ?? null,
             meetUrl: calendarEvent?.meetUrl ?? null,
             status: 'confirmed',
-          });
+          } as const;
+          await enqueueIntegrationEvent(
+            tx,
+            {
+              kind: 'email',
+              to: saved.email,
+              subject: 'Booking confirmed',
+              html: bookingConfirmedTemplate(email),
+            },
+            `booking-status:${saved.id}:${saved.updatedAt}`
+          );
         } else if (parsed.data.status === 'CANCELLED' && slot) {
-          await emailService.sendBookingRejected(updated.email, {
-            bookingId: updated.id,
-            name: updated.name,
+          const email = {
+            bookingId: saved.id,
+            name: saved.name,
             date: dateFormatted,
             time: slot.time,
             duration: slot.duration,
             message: parsed.data.message || 'Your booking could not be confirmed at this time.',
             status: 'rejected',
-          });
+          } as const;
+          await enqueueIntegrationEvent(
+            tx,
+            {
+              kind: 'email',
+              to: saved.email,
+              subject: 'Booking update',
+              html: bookingRejectedTemplate(email),
+            },
+            `booking-status:${saved.id}:${saved.updatedAt}`
+          );
         }
-      } catch (emailError) {
-        logger.error('[Booking Status Update] Email failed', emailError);
-      }
+        return saved;
+      });
 
       void notificationService.enqueue('booking.status_changed', {
         name: updated.name,

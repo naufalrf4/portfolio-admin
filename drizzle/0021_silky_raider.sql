@@ -1,0 +1,2 @@
+ALTER TABLE "rag"."ingestion_runs" ADD COLUMN "idempotency_key" text;--> statement-breakpoint
+CREATE UNIQUE INDEX "uq_rag_ingestion_runs_idempotency_key" ON "rag"."ingestion_runs" USING btree ("idempotency_key");
