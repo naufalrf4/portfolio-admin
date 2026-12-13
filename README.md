@@ -103,7 +103,7 @@ COMMIT;
 
 ### Contact reply retries
 
-Both contact reply forms send the existing `Idempotency-Key` header. While the page stays mounted, retrying the same unconfirmed subject and message for a contact reuses its key. Editing the submitted draft or sending again after acknowledgement creates a new key. A reload or another tab starts a new attempt. Check the outbox before resending after a lost response across sessions. SMTP delivery can still repeat if the provider accepts mail but loses the acknowledgement.
+Both contact reply forms send the existing `Idempotency-Key` header. While the page stays mounted, retrying the same unconfirmed subject and message for a contact reuses its key. Editing the submitted draft or sending again after acknowledgement creates a new key. A reload or another tab starts a new attempt. Reusing a key for a different rendered email returns HTTP 409 and leaves the current contact unchanged. Check the outbox before resending after a lost response across sessions. SMTP delivery can still repeat if the provider accepts mail but loses the acknowledgement.
 
 ### Retention decision gap
 

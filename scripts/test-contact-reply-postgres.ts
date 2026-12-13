@@ -27,7 +27,7 @@ const { db } = await import('../src/lib/db');
 const sql = postgres(databaseUrl);
 const id = crypto.randomUUID();
 
-async function send(key: string, message: string, loseResponse = false) {
+async function send(key: string, message: string, loseResponse = false, expectedStatus = 200) {
   const request = new NextRequest(`http://localhost/api/v1/admin/contacts/${id}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
@@ -35,7 +35,7 @@ async function send(key: string, message: string, loseResponse = false) {
   });
   const response = await PATCH(request, { params: Promise.resolve({ id }) });
   if (loseResponse) throw new Error('Lost response after PATCH');
-  assert.equal(response.status, 200);
+  assert.equal(response.status, expectedStatus);
   const { data } = await response.json();
   return data;
 }
@@ -52,6 +52,7 @@ try {
   assert.equal(second.metadata.reply.message, 'Second');
   const replay = await send('a', 'First');
   assert.deepEqual(replay, second, 'Replaying A must leave B untouched');
+  await send('a', 'Different payload', false, 409);
   const [contact] = await sql`SELECT metadata FROM contact_forms WHERE id = ${id}`;
   assert.equal(contact?.metadata.reply.message, 'Second');
   const rows = await sql`SELECT id FROM integration_outbox WHERE idempotency_key LIKE ${`contact-reply:${id}:%`}`;

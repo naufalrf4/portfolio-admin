@@ -1,11 +1,11 @@
 import { NextRequest } from 'next/server';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { withAdminAuth } from '@/lib/api/middleware/auth';
 import { contactsService } from '@/lib/api/handlers/contacts.service';
 import { EMAIL_CONFIG } from '@/lib/email/config';
 import { contactReplyTemplate } from '@/lib/email/templates';
 import { db } from '@/lib/db';
-import { contactForms } from '@/lib/db/schema';
+import { contactForms, integrationOutbox } from '@/lib/db/schema';
 import { enqueueIntegrationEvent } from '@/lib/services/integrationOutbox';
 import {
   successResponse,
@@ -107,17 +107,20 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
                 originalMessage: exists.message,
                 dashboardLink: EMAIL_CONFIG.publicSiteUrl,
               };
-              const inserted = await enqueueIntegrationEvent(
-                tx,
-                {
-                  kind: 'email',
-                  to: exists.email,
-                  subject: reply.replySubject,
-                  html: contactReplyTemplate(reply),
-                },
-                `contact-reply:${id}:${replyKey}`
-              );
+              const key = `contact-reply:${id}:${replyKey}`;
+              const event = {
+                kind: 'email' as const,
+                to: exists.email,
+                subject: reply.replySubject,
+                html: contactReplyTemplate(reply),
+              };
+              const inserted = await enqueueIntegrationEvent(tx, event, key);
               if (!inserted) {
+                const [match] = await tx
+                  .select({ id: integrationOutbox.id })
+                  .from(integrationOutbox)
+                  .where(and(eq(integrationOutbox.idempotencyKey, key), eq(integrationOutbox.payload, event)));
+                if (!match) return null;
                 // The original request may have committed while this retry waited for the key.
                 const [current] = await tx.select().from(contactForms).where(eq(contactForms.id, id));
                 if (!current) throw new Error('Contact not found');
@@ -132,6 +135,9 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
               return updated;
             })
           : await contactsService.update(id, updatePayload);
+      if (isReply && !contact) {
+        return errorResponse('Idempotency-Key already used for a different reply', 409);
+      }
       return successResponse(contact, 'Contact updated successfully');
     } catch {
       return serverErrorResponse();
