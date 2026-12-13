@@ -183,6 +183,13 @@
       "when": 1797146586121,
       "tag": "0025_add_rag_source_revision_registry",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797153103060,
+      "tag": "0026_restrict_rag_revision_access",
+      "breakpoints": true
     }
   ]
 }

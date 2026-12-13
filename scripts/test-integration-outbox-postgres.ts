@@ -37,6 +37,17 @@ try {
     await tx.unsafe(`GRANT SELECT, INSERT, UPDATE, DELETE ON public."BlogLink" TO ${runtimeRole}`);
 
     await tx.unsafe(`SET LOCAL ROLE ${runtimeRole}`);
+    await tx.file(new URL('./verify-rag-restore.sql', import.meta.url));
+    await tx`
+      DO $$
+      BEGIN
+        PERFORM public.advance_rag_source_revision('project', 'forbidden-test-call', now());
+        RAISE EXCEPTION 'The runtime role directly advanced a revision';
+      EXCEPTION WHEN insufficient_privilege THEN
+        NULL;
+      END;
+      $$
+    `;
     await tx`
       INSERT INTO public.projects (id, title, slug, summary, description, category, "updatedAt")
       VALUES (${projectId}, 'Outbox test project', ${originalSlug}, 'summary', 'description', 'test', now())
@@ -81,6 +92,13 @@ try {
       if (!['delete', sourceType].every((type) => events.some((event) => event.type === type))) {
         throw new Error(`Mixed-version ${sourceType} CRUD did not enqueue the expected content and tombstone events.`);
       }
+      await tx`
+        DELETE FROM public.integration_outbox
+        WHERE payload->>'sourceType' = ${sourceType} AND payload->>'documentId' = ${documentId}
+      `;
+      await tx`
+        DELETE FROM public.rag_source_revisions WHERE source_type = ${sourceType} AND source_ref = ${documentId}
+      `;
     }
 
     const renamedEvents = await tx<{ idempotency_key: string; payload: { type: string; documentId: string } }[]>`
@@ -315,7 +333,7 @@ try {
     await tx.unsafe(`REVOKE USAGE ON SCHEMA public FROM ${runtimeRole}`);
     await tx.unsafe(`DROP ROLE ${runtimeRole}`);
   });
-  console.log('PostgreSQL outbox checks passed: mixed-version CRUD for projects, knowledge, and blog links; slug rename; recreation after outbox history removal; concurrent delete/recreate fencing; and restore checks.');
+  console.log('PostgreSQL outbox checks passed: runtime privileges, mixed-version CRUD for projects, knowledge, and blog links, slug rename, recreation after outbox history removal, concurrent delete/recreate fencing, and restore checks.');
 } finally {
   await sql.end();
 }

@@ -7,6 +7,11 @@ BEGIN
 	IF inet_server_addr() IS NULL OR inet_server_addr() NOT IN ('127.0.0.1', '::1')
 		OR current_database() NOT LIKE '%test%'
 		OR to_regclass('public.rag_source_revisions') IS NOT NULL
+		OR NOT EXISTS (
+			SELECT 1 FROM drizzle.__drizzle_migrations
+			WHERE created_at = 1797145318591 -- 0024_repair_source_revision_recreation
+				AND hash = 'c146a0c580b85c0afb1ff6ece1571a29bcb88ea23769c484305982a87fc1b0b0'
+		)
 		OR (SELECT count(*) FROM drizzle.__drizzle_migrations) <> 25 THEN
 		RAISE EXCEPTION 'Expected a disposable loopback test database at 0024';
 	END IF;
