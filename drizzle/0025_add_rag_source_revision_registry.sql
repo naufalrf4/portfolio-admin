@@ -1,13 +1,15 @@
 SET LOCAL lock_timeout = '5s';
 --> statement-breakpoint
-CREATE FUNCTION pg_temp.try_source_revision(revision_text text) RETURNS timestamptz
+-- Created and dropped in the migration transaction so the owner needs no TEMP grant.
+CREATE FUNCTION public.try_rag_revision_0025(revision_text text) RETURNS timestamptz
 LANGUAGE plpgsql
-IMMUTABLE
+STRICT
+SET search_path = pg_catalog
 AS $$
 BEGIN
 	RETURN revision_text::timestamptz;
 EXCEPTION
-	WHEN invalid_datetime_format OR datetime_field_overflow OR invalid_time_zone_displacement_value THEN
+	WHEN data_exception THEN
 		RETURN NULL;
 END;
 $$;
@@ -32,7 +34,7 @@ WITH revisions AS (
 		parsed.source_revision
 	FROM public.integration_outbox AS outbox
 	CROSS JOIN LATERAL (
-		SELECT pg_temp.try_source_revision(outbox.payload->>'sourceRevision') AS source_revision
+		SELECT public.try_rag_revision_0025(outbox.payload->>'sourceRevision') AS source_revision
 	) AS parsed
 	WHERE outbox.event_type = 'rag'
 		AND outbox.payload->>'sourceType' IN ('project', 'knowledge', 'blog')
@@ -61,7 +63,7 @@ SELECT source_type, source_ref, source_revision FROM latest
 ON CONFLICT (source_type, source_ref) DO UPDATE
 SET source_revision = GREATEST(public.rag_source_revisions.source_revision, EXCLUDED.source_revision);
 --> statement-breakpoint
-DROP FUNCTION pg_temp.try_source_revision(text);
+DROP FUNCTION public.try_rag_revision_0025(text);
 --> statement-breakpoint
 LOCK TABLE public.projects, public.knowledge_docs, public."BlogLink" IN ACCESS EXCLUSIVE MODE;
 --> statement-breakpoint

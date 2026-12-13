@@ -10,7 +10,9 @@ Migrations `0019_lean_skaar` through `0025_add_rag_source_revision_registry` add
 
 ### Revision registry migration window
 
-Run migrations through `bun run db:migrate`; its wrapper adds PostgreSQL's `options=-c lock_timeout=5s` connection startup setting so every Drizzle migration transaction, including `0019` through `0024`, has a bounded lock wait. `0025` also sets the same transaction-local timeout as a safeguard when run directly. Its backfill holds `SHARE` locks on the Admin source tables, integration outbox, and RAG documents: reads continue, while source writes and outbox/RAG writes queue during this one-time reconciliation. After backfill, it upgrades the source-table locks to `ACCESS EXCLUSIVE` only to replace triggers; a reader that prevents this brief upgrade causes the migration transaction to roll back.
+Run `bun run db:migrate` with the new Admin migrator image. It runs Drizzle Kit directly with a migration config that sets the postgres.js startup parameter `lock_timeout=5s`, overriding conflicting URL and `options` values. Bare `drizzle-kit migrate` skips that config. Use a direct PostgreSQL connection that accepts startup parameters. The timeout covers each lock acquisition from the journal onward. Total migration time can exceed five seconds.
+
+Schedule a quiet window for source, outbox and RAG writes. On an upgrade from `0024`, the registry backfill takes `SHARE` locks, then requests `ACCESS EXCLUSIVE` for source trigger replacement. When earlier migrations are pending, their stronger locks can block readers until the whole batch commits. Check the server version, pgvector and migration role on a restored copy. The role needs DDL rights on the affected objects and permission to create functions in `public`. Migration `0025` creates and drops its parser in one transaction and needs no database `TEMP` grant. Timestamp conversion errors (SQLSTATE class 22, including unknown time zones) leave the event available for inspection. Other failures abort the migration.
 
 Before the migration window, check for old transactions holding locks on the affected tables:
 
@@ -28,14 +30,18 @@ WHERE activity.datname = current_database()
     'public.projects'::regclass,
     'public.knowledge_docs'::regclass,
     'public."BlogLink"'::regclass,
-    'public.integration_outbox'::regclass,
-    'rag.documents'::regclass
+    to_regclass('public.integration_outbox'),
+    'rag.documents'::regclass,
+    'rag.ingestion_runs'::regclass,
+    to_regclass('drizzle.__drizzle_migrations')
   )
   AND activity.xact_start < clock_timestamp() - interval '30 seconds'
 ORDER BY activity.xact_start;
 ```
 
-Resolve long transactions shown by the preflight, then run `bun run db:migrate` in a quiet window. Do not bypass the wrapper with `drizzle-kit migrate`. If PostgreSQL reports a lock timeout, let the old transaction finish, rerun the preflight, and retry the same migrator command; Drizzle records the migration only after the transaction commits, so a timed-out attempt leaves no partial schema or trigger replacement. Confirm success with `bun run db:verify`. A successful backfill queues source/outbox/RAG writes until commit; plan that brief write pause even though readers remain available through the backfill. The backfill uses a temporary safe timestamp parser rather than PostgreSQL 16-only `pg_input_is_valid`, preserving support for earlier server versions.
+Let old transactions finish, repeat the preflight and run `bun run db:migrate`. On a timeout or SIGTERM, hold the runtime rollout, confirm the migrator session has ended and run the new image's `bun run db:verify`. Retry the migration if entries are pending. Verify through `0025` before starting the updated runtimes. For rollback, switch only the Admin runtime and retain the new migrator and schema. Drizzle skips a journaled `0025`. Recreate disposable databases that used an earlier draft of that migration and stop for a forward repair if a persistent target has that draft.
+
+To test backfill on a disposable loopback copy at `0024` whose name contains `test`, run `psql -X "$TEST_DATABASE_URL" -f scripts/test-migration-0025.sql`. The probe runs the actual migration against valid and invalid timestamps and rolls back its changes.
 
 ### Retention decision gap
 
@@ -43,12 +49,12 @@ Outbox payloads include contact and booking email bodies, so they contain person
 
 ### Backup and restore gate
 
-Production backup and restore have not been demonstrated for this schema, so rollout remains blocked until an approved backup is restored in an isolated non-production database and verified. Prefer a fresh isolated target and restore a custom-format archive in PostgreSQL phases as the target database owner. For a non-superuser restore, suppress archived ownership and comments:
+Production rollout remains blocked until an approved backup is restored and verified in isolation. For a custom archive, run each phase in order on a fresh target and stop on the first failure. These flags omit archived ownership, comments and grants. Recreate the intended role grants separately before testing runtime access.
 
 ```sh
-pg_restore --dbname="$TARGET_DB" --section=pre-data --no-owner --no-comments "$ARCHIVE"
-pg_restore --dbname="$TARGET_DB" --section=data --no-owner --no-comments "$ARCHIVE"
-pg_restore --dbname="$TARGET_DB" --section=post-data --no-owner --no-comments "$ARCHIVE"
+pg_restore --dbname="$TARGET_DB" --section=pre-data --exit-on-error --no-owner --no-comments --no-acl "$ARCHIVE"
+pg_restore --dbname="$TARGET_DB" --section=data --exit-on-error --no-owner --no-comments --no-acl "$ARCHIVE"
+pg_restore --dbname="$TARGET_DB" --section=post-data --exit-on-error --no-owner --no-comments --no-acl "$ARCHIVE"
 ```
 
 This installs source triggers only after archived table data is loaded. A data-only restore into an existing schema with triggers enabled fires RAG enqueue triggers and creates synthetic events. If data-only restore is required, run `pg_restore --dbname="$TARGET_DB" --data-only --disable-triggers --single-transaction "$ARCHIVE"` as a superuser against an isolated target; the single transaction rolls back trigger-state changes if restore fails. Verify all triggers are enabled after success. Never use `session_replication_role` as a shortcut. Verify the restore ordering or trigger-disabled path in isolation, run `bun run db:verify`, and confirm the outbox/RAG tables and constraints. Record the backup timestamp and source version with the deployment evidence. Provision `vector` as a superuser on the isolated target before restoring if the restore role cannot create extensions; do not test restore against production as part of this change.

@@ -12,7 +12,7 @@
     "test": "bun test",
     "clean": "rm -rf .next node_modules",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "bun run scripts/db-migrate.ts",
+    "db:migrate": "drizzle-kit migrate --config=scripts/drizzle-migrate.config.ts",
     "db:verify": "bun run scripts/verify-migrations.ts",
     "db:test-outbox": "bun run scripts/test-integration-outbox-postgres.ts",
     "db:reset": "bun run scripts/reset-db.ts",
