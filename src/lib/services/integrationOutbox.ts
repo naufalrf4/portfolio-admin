@@ -26,8 +26,8 @@ export async function enqueueIntegrationEvent(
   tx: IntegrationTransaction,
   event: IntegrationEvent,
   idempotencyKey: string
-): Promise<void> {
-  await tx
+): Promise<boolean> {
+  const [inserted] = await tx
     .insert(integrationOutbox)
     .values({
       id: randomUUID(),
@@ -35,7 +35,9 @@ export async function enqueueIntegrationEvent(
       idempotencyKey,
       payload: event,
     })
-    .onConflictDoNothing({ target: integrationOutbox.idempotencyKey });
+    .onConflictDoNothing({ target: integrationOutbox.idempotencyKey })
+    .returning({ id: integrationOutbox.id });
+  return Boolean(inserted);
 }
 
 type ClaimedEvent = {

@@ -19,7 +19,7 @@
     "db:test-roles": "bash scripts/test-runtime-roles.sh",
     "db:verify": "bun run scripts/verify-migrations.ts",
     "db:verify-restore": "bun run scripts/verify-migrations.ts --isolated-restore",
-    "db:test-outbox": "bun run scripts/test-integration-outbox-postgres.ts",
+    "db:test-outbox": "bun run scripts/test-integration-outbox-postgres.ts && bun run scripts/test-contact-reply-postgres.ts",
     "db:reset": "bun run scripts/reset-db.ts",
     "db:push": "drizzle-kit push",
     "db:studio": "drizzle-kit studio",

@@ -2,11 +2,11 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { FileEdit, Database, Trash2, Loader2 } from 'lucide-react';
+import { FileEdit, Trash2 } from 'lucide-react';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { PageWrapper } from '@/components/layout/PageWrapper';
 import { Button } from '@/components/ui/button';
-import { KnowledgeForm } from '@/components/knowledge';
+import { IngestButton, KnowledgeForm } from '@/components/knowledge';
 import { DeleteConfirmModal } from '@/components/knowledge/DeleteConfirmModal';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Card, CardContent } from '@/components/ui/card';
@@ -29,7 +29,6 @@ export function EditKnowledgePageContent({ id }: EditKnowledgePageContentProps) 
   const [doc, setDoc] = useState<KnowledgeDoc | null>(null);
   const [loading, setLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isIngesting, setIsIngesting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -75,22 +74,6 @@ export function EditKnowledgePageContent({ id }: EditKnowledgePageContentProps) 
       return false;
     } finally {
       setIsSubmitting(false);
-    }
-  };
-
-  const handleIngest = async () => {
-    setIsIngesting(true);
-    try {
-      const response = await fetch(`/api/v1/admin/knowledge/${id}/ingest`, {
-        method: 'POST',
-      });
-      const data = await response.json();
-      return Boolean(data.success);
-    } catch (error) {
-      void error;
-      return false;
-    } finally {
-      setIsIngesting(false);
     }
   };
 
@@ -150,19 +133,7 @@ export function EditKnowledgePageContent({ id }: EditKnowledgePageContentProps) 
         icon={<FileEdit />}
         actions={
           <div className="flex items-center gap-2">
-            <Button variant="primary" onClick={handleIngest} disabled={isIngesting}>
-              {isIngesting ? (
-                <>
-                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                  Ingesting...
-                </>
-              ) : (
-                <>
-                  <Database className="h-4 w-4 mr-2" />
-                  {doc.indexed ? 'Re-ingest to RAG' : 'Ingest to RAG'}
-                </>
-              )}
-            </Button>
+            <IngestButton docId={id} indexed={doc.indexed} />
             <Button variant="destructive" onClick={() => setDeleteModalOpen(true)}>
               <Trash2 className="h-4 w-4 mr-2" />
               Delete

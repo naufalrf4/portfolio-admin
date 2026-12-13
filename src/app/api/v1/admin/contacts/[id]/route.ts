@@ -107,7 +107,7 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
                 originalMessage: exists.message,
                 dashboardLink: EMAIL_CONFIG.publicSiteUrl,
               };
-              await enqueueIntegrationEvent(
+              const inserted = await enqueueIntegrationEvent(
                 tx,
                 {
                   kind: 'email',
@@ -117,6 +117,12 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
                 },
                 `contact-reply:${id}:${replyKey}`
               );
+              if (!inserted) {
+                // The original request may have committed while this retry waited for the key.
+                const [current] = await tx.select().from(contactForms).where(eq(contactForms.id, id));
+                if (!current) throw new Error('Contact not found');
+                return current;
+              }
               const [updated] = await tx
                 .update(contactForms)
                 .set({ ...updatePayload, updatedAt: new Date().toISOString() })
