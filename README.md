@@ -6,7 +6,36 @@ GitHub Actions publishes immutable GHCR images from `main`. Configure the reposi
 
 ## Integration outbox rollout
 
-Migrations `0019_lean_skaar` through `0025_add_rag_source_revision_registry` add the durable email/RAG outbox, source-write triggers, the RAG revision fence, ingestion idempotency, fenced recovery of stale ingestion attempts, forward repairs for databases that already applied the original `0019` trigger, and a persistent per-source revision registry. The registry backfill takes source-table write locks while reconciling current rows, RAG document revisions, and retained outbox revisions; allow a migration window for this one-time reconciliation. Runtime source mutations then advance one indexed registry row per affected source, rather than scanning outbox history. Registry rows preserve tombstones independently of outbox retention and must not be deleted; no automatic cleanup is configured. The backfill cannot recover a tombstone if both its outbox event and RAG document row were already removed before migration. Admin's indexing confirmation and RAG ingest share the contracts package timestamp validator; numeric strings are rejected before reaching PostgreSQL casts. Apply these migrations with the Admin migrator before starting the updated Admin and RAG runtimes. Rollback may switch the Admin runtime image to the prior version while retaining the forward-only schema; do not reverse these migrations. Old Admin runtime code can continue normal source-table writes because the trigger runs as its migration owner and persists outbox rows without granting the runtime role outbox access. Skip the prior image's `db:verify` during rollback because it rejects a newer schema; trigger-created rows wait until the updated dispatcher returns. Roll forward again with the updated Admin and RAG images. Keep the database backup/restore proof as a production rollout prerequisite.
+Migrations `0019_lean_skaar` through `0025_add_rag_source_revision_registry` add the durable email/RAG outbox, source-write triggers, the RAG revision fence, ingestion idempotency, fenced recovery of stale ingestion attempts, forward repairs for databases that already applied the original `0019` trigger, and a persistent per-source revision registry. The registry backfill reconciles current rows, RAG document revisions, and valid retained outbox revisions; invalid or non-finite manual outbox revisions are ignored by the backfill and remain available for operator review. Runtime source mutations then advance one indexed registry row per affected source, rather than scanning outbox history. Registry rows preserve tombstones independently of outbox retention and must not be deleted; no automatic cleanup is configured. The backfill cannot recover a tombstone if both its outbox event and RAG document row were already removed before migration. Admin's indexing confirmation and RAG ingest share the contracts package timestamp validator; numeric and infinite values are rejected before reaching PostgreSQL casts. Apply these migrations with the Admin migrator before starting the updated Admin and RAG runtimes. Rollback may switch the Admin runtime image to the prior version while retaining the forward-only schema; do not reverse these migrations. Old Admin runtime code can continue normal source-table writes because the trigger runs as its migration owner and persists outbox rows without granting the runtime role outbox access. Skip the prior image's `db:verify` during rollback because it rejects a newer schema; trigger-created rows wait until the updated dispatcher returns. Roll forward again with the updated Admin and RAG images. Keep the database backup/restore proof as a production rollout prerequisite.
+
+### Revision registry migration window
+
+Migration `0025` sets a transaction-local `lock_timeout` of five seconds. Its backfill holds `SHARE` locks on the Admin source tables, integration outbox, and RAG documents: reads continue, while source writes and outbox/RAG writes queue during this one-time reconciliation. After backfill, it upgrades the source-table locks to `ACCESS EXCLUSIVE` only to replace triggers; a reader that prevents this brief upgrade causes the whole migration transaction to roll back.
+
+Before the migration window, check for old transactions holding locks on the affected tables:
+
+```sql
+SELECT activity.pid, activity.application_name, activity.state,
+       activity.xact_start, clock_timestamp() - activity.xact_start AS xact_age,
+       locks.relation::regclass AS relation, locks.mode,
+       activity.wait_event_type, activity.wait_event, left(activity.query, 180) AS query
+FROM pg_locks AS locks
+JOIN pg_stat_activity AS activity USING (pid)
+WHERE activity.datname = current_database()
+  AND activity.pid <> pg_backend_pid()
+  AND locks.granted
+  AND locks.relation IN (
+    'public.projects'::regclass,
+    'public.knowledge_docs'::regclass,
+    'public."BlogLink"'::regclass,
+    'public.integration_outbox'::regclass,
+    'rag.documents'::regclass
+  )
+  AND activity.xact_start < clock_timestamp() - interval '30 seconds'
+ORDER BY activity.xact_start;
+```
+
+Resolve long transactions shown by the preflight, then run `bun run db:migrate` in a quiet window. If PostgreSQL reports a lock timeout, let the old transaction finish, rerun the preflight, and retry the same migrator command; Drizzle records the migration only after the transaction commits, so a timed-out attempt leaves no partial registry or trigger replacement. Confirm success with `bun run db:verify`. A successful backfill queues source/outbox/RAG writes until commit; plan that brief write pause even though readers remain available through the backfill.
 
 ### Retention decision gap
 

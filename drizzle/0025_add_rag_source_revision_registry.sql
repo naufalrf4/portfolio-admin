@@ -1,3 +1,5 @@
+SET LOCAL lock_timeout = '5s';
+--> statement-breakpoint
 CREATE TABLE "rag_source_revisions" (
 	"source_type" text NOT NULL,
 	"source_ref" text NOT NULL,
@@ -6,31 +8,40 @@ CREATE TABLE "rag_source_revisions" (
 );
 --> statement-breakpoint
 -- Serialize source changes while the revision registry is bootstrapped.
-LOCK TABLE public.projects, public.knowledge_docs, public."BlogLink" IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE public.projects, public.knowledge_docs, public."BlogLink" IN SHARE MODE;
 --> statement-breakpoint
 LOCK TABLE public.integration_outbox IN SHARE MODE;
 --> statement-breakpoint
 LOCK TABLE rag.documents IN SHARE MODE;
 --> statement-breakpoint
 WITH revisions AS (
-	SELECT payload->>'sourceType' AS source_type,
-		payload->>'documentId' AS source_ref,
-		(payload->>'sourceRevision')::timestamptz AS source_revision
-	FROM public.integration_outbox
-	WHERE event_type = 'rag'
-		AND payload->>'sourceType' IN ('project', 'knowledge', 'blog')
-		AND payload->>'documentId' IS NOT NULL
-		AND payload->>'sourceRevision' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T]'
+	SELECT outbox.payload->>'sourceType' AS source_type,
+		outbox.payload->>'documentId' AS source_ref,
+		parsed.source_revision
+	FROM public.integration_outbox AS outbox
+	CROSS JOIN LATERAL (
+		SELECT CASE
+			WHEN pg_input_is_valid(outbox.payload->>'sourceRevision', 'timestamptz')
+			THEN (outbox.payload->>'sourceRevision')::timestamptz
+		END AS source_revision
+	) AS parsed
+	WHERE outbox.event_type = 'rag'
+		AND outbox.payload->>'sourceType' IN ('project', 'knowledge', 'blog')
+		AND outbox.payload->>'documentId' IS NOT NULL
+		AND outbox.payload->>'sourceRevision' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T]'
+		AND parsed.source_revision IS NOT NULL
+		AND isfinite(parsed.source_revision)
 	UNION ALL
 	SELECT source_type, source_ref, source_revision
 	FROM rag.documents
 	WHERE source_type IN ('project', 'knowledge', 'blog')
+		AND isfinite(source_revision)
 	UNION ALL
-	SELECT 'project', slug, "updatedAt" FROM public.projects
+	SELECT 'project', slug, "updatedAt" FROM public.projects WHERE isfinite("updatedAt")
 	UNION ALL
-	SELECT 'knowledge', id, "updatedAt" FROM public.knowledge_docs
+	SELECT 'knowledge', id, "updatedAt" FROM public.knowledge_docs WHERE isfinite("updatedAt")
 	UNION ALL
-	SELECT 'blog', id, "updatedAt" FROM public."BlogLink"
+	SELECT 'blog', id, "updatedAt" FROM public."BlogLink" WHERE isfinite("updatedAt")
 ), latest AS (
 	SELECT source_type, source_ref, max(source_revision) AS source_revision
 	FROM revisions
@@ -40,6 +51,8 @@ INSERT INTO public.rag_source_revisions (source_type, source_ref, source_revisio
 SELECT source_type, source_ref, source_revision FROM latest
 ON CONFLICT (source_type, source_ref) DO UPDATE
 SET source_revision = GREATEST(public.rag_source_revisions.source_revision, EXCLUDED.source_revision);
+--> statement-breakpoint
+LOCK TABLE public.projects, public.knowledge_docs, public."BlogLink" IN ACCESS EXCLUSIVE MODE;
 --> statement-breakpoint
 REVOKE ALL ON TABLE public.rag_source_revisions FROM PUBLIC;
 --> statement-breakpoint
