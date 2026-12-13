@@ -1,6 +1,6 @@
 import { createId } from '@paralleldrive/cuid2';
 import { db } from '@/lib/db';
-import { and, eq, count, desc } from 'drizzle-orm';
+import { and, eq, count, desc, sql } from 'drizzle-orm';
 import { knowledgeDocs } from '@/lib/db/schema';
 import type {
   CreateKnowledgeDocInput,
@@ -69,7 +69,10 @@ export class KnowledgeDocsService {
       .update(knowledgeDocs)
       .set({
         ...data,
-        indexed: false,
+        // The source trigger skips unchanged saves, so no new job will confirm them.
+        indexed: sql`${knowledgeDocs.indexed}
+          AND ${knowledgeDocs.filename} = ${data.filename ?? knowledgeDocs.filename}
+          AND ${knowledgeDocs.content} = ${data.content ?? knowledgeDocs.content}`,
         updatedAt: new Date().toISOString(),
       })
       .where(eq(knowledgeDocs.id, id))

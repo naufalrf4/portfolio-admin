@@ -76,6 +76,24 @@ describe('contact reply requests', () => {
     expect(keys[2]).toBe(keys[3]);
   });
 
+  test('a lost overlapping response keeps the acknowledged key for its retry', async () => {
+    const send = createContactReplySender();
+    let lose!: (reason: Error) => void;
+    const delayed = new Promise<Response>((_, reject) => { lose = reject; });
+    const requests = captureRequests(async () => requests.length === 2
+      ? delayed
+      : Response.json({ success: true }));
+    const first = send('a', 'Subject', 'Body');
+    const overlapping = send('a', 'Subject', 'Body');
+    expect(await first).toBe(true);
+    lose(new Error('response lost'));
+    await expect(overlapping).rejects.toThrow('response lost');
+    expect(await send('a', 'Subject', 'Body')).toBe(true);
+    expect(new Set(requests.map((request) => request.headers.get('Idempotency-Key'))).size).toBe(1);
+    expect(await send('a', 'Subject', 'Body')).toBe(true);
+    expect(requests[3]!.headers.get('Idempotency-Key')).not.toBe(requests[0]!.headers.get('Idempotency-Key'));
+  });
+
   test('empty subject or body cannot accidentally mark a contact replied', async () => {
     const requests = captureRequests(async () => Response.json({ success: true }));
     const send = createContactReplySender();
