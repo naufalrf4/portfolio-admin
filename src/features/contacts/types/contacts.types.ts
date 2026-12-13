@@ -73,7 +73,7 @@ export interface UseContactsResult {
   setPage: (page: number) => void;
   refetch: () => Promise<void>;
   getContact: (id: string) => Promise<ContactForm | null>;
-  updateContact: (id: string, data: Partial<ContactForm>) => Promise<boolean>;
+  updateContact: (id: string, data: Partial<ContactForm>, idempotencyKey?: string) => Promise<boolean>;
   deleteContact: (id: string) => Promise<boolean>;
   toggleReadStatus: (contact: ContactForm) => Promise<boolean>;
   bulkAction: (ids: string[], action: BulkAction) => Promise<boolean>;

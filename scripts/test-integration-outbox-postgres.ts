@@ -19,6 +19,13 @@ const originalSlug = `outbox-test-${suffix}`;
 const renamedSlug = `outbox-renamed-${suffix}`;
 
 try {
+  const [{ is_superuser: isSuperuser }] = await sql<{ is_superuser: boolean }[]>`
+    SELECT current_setting('is_superuser') = 'on' AS is_superuser
+  `;
+  if (!isSuperuser) {
+    throw new Error('The disposable PostgreSQL test connection must be a superuser to create and assume the mixed-version role.');
+  }
+
   await sql.begin(async (tx) => {
     await tx.unsafe(`CREATE ROLE ${runtimeRole} NOLOGIN`);
     await tx.unsafe(`GRANT USAGE ON SCHEMA public TO ${runtimeRole}`);
@@ -43,6 +50,16 @@ try {
     }
     if (!renamedEvents.some((row) => row.payload.type === 'delete' && row.payload.documentId === originalSlug)) {
       throw new Error('Slug rename did not enqueue deletion of the old RAG document.');
+    }
+    const [{ mismatchedRevisionCount }] = await tx<{ mismatchedRevisionCount: number }[]>`
+      SELECT count(*)::int AS "mismatchedRevisionCount"
+      FROM public.integration_outbox AS outbox
+      JOIN public.projects AS project ON project.slug = ${renamedSlug}
+      WHERE outbox.payload->>'documentId' = ${renamedSlug}
+        AND (outbox.payload->>'sourceRevision')::timestamptz <> project."updatedAt"::timestamptz
+    `;
+    if (mismatchedRevisionCount !== 0) {
+      throw new Error('Outbox source revision does not match the revision returned by the content export.');
     }
 
     await tx.unsafe(`CREATE TEMP TABLE project_restore_snapshot ON COMMIT DROP AS SELECT * FROM public.projects WHERE id = '${projectId}'`);
@@ -88,6 +105,34 @@ try {
     `;
     if (restoredCount !== backedUpCount) {
       throw new Error(`Restore replay added duplicate outbox events (${backedUpCount} became ${restoredCount}).`);
+    }
+    const [{ triggerEnabled }] = await tx<{ triggerEnabled: string }[]>`
+      SELECT tgenabled AS "triggerEnabled" FROM pg_catalog.pg_trigger
+      WHERE tgrelid = 'public.projects'::regclass AND tgname = 'projects_rag_outbox'
+    `;
+    if (triggerEnabled !== 'O' && triggerEnabled !== 'A') {
+      throw new Error(`Safe restore left projects_rag_outbox disabled (tgenabled=${triggerEnabled}).`);
+    }
+    const [{ eventCountBeforeWrite }] = await tx<{ eventCountBeforeWrite: number }[]>`
+      SELECT count(*)::int AS "eventCountBeforeWrite" FROM public.integration_outbox
+      WHERE payload->>'sourceType' = 'project' AND payload->>'documentId' = ${renamedSlug}
+    `;
+    await tx`UPDATE public.projects SET title = 'Post-restore trigger probe' WHERE id = ${projectId}`;
+    const [{ count: eventCountAfterWrite }] = await tx<{ count: number }[]>`
+      SELECT count(*)::int AS count FROM public.integration_outbox
+      WHERE payload->>'sourceType' = 'project' AND payload->>'documentId' = ${renamedSlug}
+    `;
+    if (eventCountAfterWrite !== eventCountBeforeWrite + 1) {
+      throw new Error('The source trigger did not enqueue after safe restore re-enabled it.');
+    }
+    const [{ revisionMismatchAfterWrite }] = await tx<{ revisionMismatchAfterWrite: boolean }[]>`
+      SELECT (SELECT max((outbox.payload->>'sourceRevision')::timestamptz)
+        FROM public.integration_outbox AS outbox
+        WHERE outbox.payload->>'documentId' = ${renamedSlug}) <> project."updatedAt"::timestamptz AS "revisionMismatchAfterWrite"
+      FROM public.projects AS project WHERE project.slug = ${renamedSlug}
+    `;
+    if (revisionMismatchAfterWrite) {
+      throw new Error('Post-restore outbox revision diverged from the source row revision.');
     }
 
     const stuckId = crypto.randomUUID();

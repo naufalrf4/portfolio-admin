@@ -117,7 +117,7 @@ export function ContactsTab() {
       replied: true,
       replySubject: subject,
       replyMessage: message,
-    } as Partial<ContactForm>);
+    } as Partial<ContactForm>, crypto.randomUUID());
   }
 
   function openDeleteDialog(contact: ContactForm) {

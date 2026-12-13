@@ -86,11 +86,14 @@ export function useContacts(options: UseContactsOptions = {}): UseContactsResult
   }, []);
 
   const updateContact = useCallback(
-    async (id: string, updateData: Partial<ContactForm>): Promise<boolean> => {
+    async (id: string, updateData: Partial<ContactForm>, idempotencyKey?: string): Promise<boolean> => {
       try {
         const response = await fetch(`${CONTACTS_ENDPOINT}/${id}`, {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
+          },
           body: JSON.stringify(updateData),
         });
 

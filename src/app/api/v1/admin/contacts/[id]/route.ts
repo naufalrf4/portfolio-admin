@@ -10,6 +10,7 @@ import { enqueueIntegrationEvent } from '@/lib/services/integrationOutbox';
 import {
   successResponse,
   notFoundResponse,
+  errorResponse,
   validationErrorResponse,
   serverErrorResponse,
 } from '@/lib/api/responses';
@@ -51,6 +52,16 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
       if (!validation.success) {
         return validationErrorResponse(validation.error.format());
       }
+
+      const requestedReplyKey = req.headers.get('idempotency-key');
+      if (requestedReplyKey !== null && (!requestedReplyKey.trim() || requestedReplyKey.length > 200)) {
+        return errorResponse('Invalid Idempotency-Key header', 400);
+      }
+      const isReply = Boolean(validation.data.replySubject && validation.data.replyMessage);
+      if (isReply && !requestedReplyKey?.trim()) {
+        return errorResponse('Idempotency-Key is required for contact replies', 400);
+      }
+      const replyKey = requestedReplyKey?.trim() ?? crypto.randomUUID();
 
       const exists = await contactsService.getById(id);
       if (!exists) {
@@ -104,7 +115,7 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
                   subject: reply.replySubject,
                   html: contactReplyTemplate(reply),
                 },
-                `contact-reply:${crypto.randomUUID()}`
+                `contact-reply:${id}:${replyKey}`
               );
               const [updated] = await tx
                 .update(contactForms)

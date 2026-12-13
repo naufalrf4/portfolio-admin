@@ -26,6 +26,7 @@ import { getSubmissionContext } from '@/lib/api/submission-context';
 import { checkRateLimit, getRateLimitHeaders } from '@/lib/services/rate-limiter';
 import { notificationService } from '@/lib/services/notificationService';
 import { formatJakartaDateKeyLabel, jakartaWallClockToInstant } from '@/lib/utils/date';
+import { logger } from '@/lib/utils/logger';
 
 const publicBookingSchema = z.object({
   slotId: z.string().min(1),
@@ -128,8 +129,12 @@ export async function POST(request: NextRequest) {
     }
 
     const nowStr = new Date().toISOString();
-    const settingsResult = await db.select().from(bookingSettings).limit(1);
-    const settings = settingsResult[0];
+    let settings: typeof bookingSettings.$inferSelect | undefined;
+    try {
+      [settings] = await db.select().from(bookingSettings).limit(1);
+    } catch {
+      logger.warn('Booking settings lookup failed; retaining visitor confirmation and skipping admin email');
+    }
     const dateFormatted = formatJakartaDateKeyLabel(slotResult.date);
     const booking = await db.transaction(async (tx) => {
       const [claimedSlot] = await tx

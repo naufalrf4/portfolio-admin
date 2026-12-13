@@ -28,7 +28,7 @@ export function ContactActions({ contactId, replied }: ContactActionsProps) {
     try {
       const response = await fetch(`/api/v1/admin/contacts/${contactId}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
         body: JSON.stringify({ replied: true }),
       });
 

@@ -20,6 +20,7 @@ import { validateTurnstileToken } from '@/lib/services/turnstile';
 import { createId } from '@paralleldrive/cuid2';
 import { getSubmissionContext } from '@/lib/api/submission-context';
 import { notificationService } from '@/lib/services/notificationService';
+import { logger } from '@/lib/utils/logger';
 
 const createContactSchema = z.object({
   name: z.string().trim().min(1, 'Name is required').max(100),
@@ -89,8 +90,12 @@ export async function POST(request: NextRequest) {
     }
 
     const now = new Date().toISOString();
-    const settingsResult = await db.select().from(contactSettings).limit(1);
-    const settings = settingsResult[0];
+    let settings: typeof contactSettings.$inferSelect | undefined;
+    try {
+      [settings] = await db.select().from(contactSettings).limit(1);
+    } catch {
+      logger.warn('Contact settings lookup failed; retaining visitor confirmation and skipping admin email');
+    }
     const receivedAt = new Date().toLocaleString('en-US', {
       dateStyle: 'full',
       timeStyle: 'short',
