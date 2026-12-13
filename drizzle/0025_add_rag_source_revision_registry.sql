@@ -1,5 +1,17 @@
 SET LOCAL lock_timeout = '5s';
 --> statement-breakpoint
+CREATE FUNCTION pg_temp.try_source_revision(revision_text text) RETURNS timestamptz
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+BEGIN
+	RETURN revision_text::timestamptz;
+EXCEPTION
+	WHEN invalid_datetime_format OR datetime_field_overflow OR invalid_time_zone_displacement_value THEN
+		RETURN NULL;
+END;
+$$;
+--> statement-breakpoint
 CREATE TABLE "rag_source_revisions" (
 	"source_type" text NOT NULL,
 	"source_ref" text NOT NULL,
@@ -20,10 +32,7 @@ WITH revisions AS (
 		parsed.source_revision
 	FROM public.integration_outbox AS outbox
 	CROSS JOIN LATERAL (
-		SELECT CASE
-			WHEN pg_input_is_valid(outbox.payload->>'sourceRevision', 'timestamptz')
-			THEN (outbox.payload->>'sourceRevision')::timestamptz
-		END AS source_revision
+		SELECT pg_temp.try_source_revision(outbox.payload->>'sourceRevision') AS source_revision
 	) AS parsed
 	WHERE outbox.event_type = 'rag'
 		AND outbox.payload->>'sourceType' IN ('project', 'knowledge', 'blog')
@@ -51,6 +60,8 @@ INSERT INTO public.rag_source_revisions (source_type, source_ref, source_revisio
 SELECT source_type, source_ref, source_revision FROM latest
 ON CONFLICT (source_type, source_ref) DO UPDATE
 SET source_revision = GREATEST(public.rag_source_revisions.source_revision, EXCLUDED.source_revision);
+--> statement-breakpoint
+DROP FUNCTION pg_temp.try_source_revision(text);
 --> statement-breakpoint
 LOCK TABLE public.projects, public.knowledge_docs, public."BlogLink" IN ACCESS EXCLUSIVE MODE;
 --> statement-breakpoint
@@ -178,6 +189,8 @@ AS $$
 DECLARE
 	resource_type text;
 	resource_id text;
+	old_ref text;
+	new_ref text;
 	resource_revision timestamp with time zone;
 	delete_revision timestamp with time zone;
 	resource_type_name text;
@@ -198,13 +211,22 @@ BEGIN
 	THEN RETURN NEW; END IF;
 	CASE TG_TABLE_NAME
 		WHEN 'projects' THEN
-			resource_type := 'project'; resource_id := CASE WHEN TG_OP = 'DELETE' THEN OLD.slug ELSE NEW.slug END;
+			resource_type := 'project';
+			IF TG_OP <> 'INSERT' THEN old_ref := OLD.slug; END IF;
+			IF TG_OP <> 'DELETE' THEN new_ref := NEW.slug; END IF;
+			resource_id := CASE WHEN TG_OP = 'DELETE' THEN old_ref ELSE new_ref END;
 			resource_type_name := 'project'; is_visible := CASE WHEN TG_OP = 'DELETE' THEN false ELSE NEW.visible END;
 		WHEN 'knowledge_docs' THEN
-			resource_type := 'knowledge'; resource_id := CASE WHEN TG_OP = 'DELETE' THEN OLD.id ELSE NEW.id END;
+			resource_type := 'knowledge';
+			IF TG_OP <> 'INSERT' THEN old_ref := OLD.id; END IF;
+			IF TG_OP <> 'DELETE' THEN new_ref := NEW.id; END IF;
+			resource_id := CASE WHEN TG_OP = 'DELETE' THEN old_ref ELSE new_ref END;
 			resource_type_name := 'knowledge'; is_visible := TG_OP <> 'DELETE';
 		WHEN 'BlogLink' THEN
-			resource_type := 'blog'; resource_id := CASE WHEN TG_OP = 'DELETE' THEN OLD.id ELSE NEW.id END;
+			resource_type := 'blog';
+			IF TG_OP <> 'INSERT' THEN old_ref := OLD.id; END IF;
+			IF TG_OP <> 'DELETE' THEN new_ref := NEW.id; END IF;
+			resource_id := CASE WHEN TG_OP = 'DELETE' THEN old_ref ELSE new_ref END;
 			resource_type_name := 'blog'; is_visible := CASE WHEN TG_OP = 'DELETE' THEN false ELSE NEW.visible END;
 		ELSE
 			IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
@@ -216,19 +238,19 @@ BEGIN
 	IF resource_revision IS NULL THEN
 		RAISE EXCEPTION 'Missing RAG source revision for %:%', resource_type_name, resource_id;
 	END IF;
-	IF TG_OP = 'UPDATE' AND TG_TABLE_NAME = 'projects' AND OLD.slug <> NEW.slug THEN
+	IF TG_OP = 'UPDATE' AND TG_TABLE_NAME = 'projects' AND old_ref <> new_ref THEN
 		SELECT source_revision INTO delete_revision
 		FROM public.rag_source_revisions
-		WHERE source_type = 'project' AND source_ref = OLD.slug;
+		WHERE source_type = 'project' AND source_ref = old_ref;
 		IF delete_revision IS NULL THEN
-			RAISE EXCEPTION 'Missing RAG source revision for project:%', OLD.slug;
+			RAISE EXCEPTION 'Missing RAG source revision for project:%', old_ref;
 		END IF;
 		delete_event_id := gen_random_uuid()::text;
 		delete_event_key := 'rag:' || delete_event_id;
 		INSERT INTO public.integration_outbox (id, event_type, idempotency_key, payload)
 		VALUES (
 			delete_event_id, 'rag', delete_event_key,
-			jsonb_build_object('kind', 'rag', 'type', 'delete', 'documentId', OLD.slug,
+			jsonb_build_object('kind', 'rag', 'type', 'delete', 'documentId', old_ref,
 				'sourceType', 'project', 'sourceRevision', delete_revision::text,
 				'idempotencyKey', delete_event_key)
 		);

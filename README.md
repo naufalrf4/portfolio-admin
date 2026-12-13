@@ -10,7 +10,7 @@ Migrations `0019_lean_skaar` through `0025_add_rag_source_revision_registry` add
 
 ### Revision registry migration window
 
-Migration `0025` sets a transaction-local `lock_timeout` of five seconds. Its backfill holds `SHARE` locks on the Admin source tables, integration outbox, and RAG documents: reads continue, while source writes and outbox/RAG writes queue during this one-time reconciliation. After backfill, it upgrades the source-table locks to `ACCESS EXCLUSIVE` only to replace triggers; a reader that prevents this brief upgrade causes the whole migration transaction to roll back.
+Run migrations through `bun run db:migrate`; its wrapper adds PostgreSQL's `options=-c lock_timeout=5s` connection startup setting so every Drizzle migration transaction, including `0019` through `0024`, has a bounded lock wait. `0025` also sets the same transaction-local timeout as a safeguard when run directly. Its backfill holds `SHARE` locks on the Admin source tables, integration outbox, and RAG documents: reads continue, while source writes and outbox/RAG writes queue during this one-time reconciliation. After backfill, it upgrades the source-table locks to `ACCESS EXCLUSIVE` only to replace triggers; a reader that prevents this brief upgrade causes the migration transaction to roll back.
 
 Before the migration window, check for old transactions holding locks on the affected tables:
 
@@ -35,7 +35,7 @@ WHERE activity.datname = current_database()
 ORDER BY activity.xact_start;
 ```
 
-Resolve long transactions shown by the preflight, then run `bun run db:migrate` in a quiet window. If PostgreSQL reports a lock timeout, let the old transaction finish, rerun the preflight, and retry the same migrator command; Drizzle records the migration only after the transaction commits, so a timed-out attempt leaves no partial registry or trigger replacement. Confirm success with `bun run db:verify`. A successful backfill queues source/outbox/RAG writes until commit; plan that brief write pause even though readers remain available through the backfill.
+Resolve long transactions shown by the preflight, then run `bun run db:migrate` in a quiet window. Do not bypass the wrapper with `drizzle-kit migrate`. If PostgreSQL reports a lock timeout, let the old transaction finish, rerun the preflight, and retry the same migrator command; Drizzle records the migration only after the transaction commits, so a timed-out attempt leaves no partial schema or trigger replacement. Confirm success with `bun run db:verify`. A successful backfill queues source/outbox/RAG writes until commit; plan that brief write pause even though readers remain available through the backfill. The backfill uses a temporary safe timestamp parser rather than PostgreSQL 16-only `pg_input_is_valid`, preserving support for earlier server versions.
 
 ### Retention decision gap
 
@@ -53,4 +53,4 @@ pg_restore --dbname="$TARGET_DB" --section=post-data --no-owner --no-comments "$
 
 This installs source triggers only after archived table data is loaded. A data-only restore into an existing schema with triggers enabled fires RAG enqueue triggers and creates synthetic events. If data-only restore is required, run `pg_restore --dbname="$TARGET_DB" --data-only --disable-triggers --single-transaction "$ARCHIVE"` as a superuser against an isolated target; the single transaction rolls back trigger-state changes if restore fails. Verify all triggers are enabled after success. Never use `session_replication_role` as a shortcut. Verify the restore ordering or trigger-disabled path in isolation, run `bun run db:verify`, and confirm the outbox/RAG tables and constraints. Record the backup timestamp and source version with the deployment evidence. Provision `vector` as a superuser on the isolated target before restoring if the restore role cannot create extensions; do not test restore against production as part of this change.
 
-The disposable trigger/restore proof is `INTEGRATION_OUTBOX_TEST_DATABASE_URL=postgres://.../portfolio_test bun run db:test-outbox`; it requires a loopback test database with pgvector migrations applied and a superuser test role. It covers source recreation after tombstone as well as rename and restore behavior. Run it before changing this migration or trigger behavior.
+The disposable trigger/restore proof is `INTEGRATION_OUTBOX_TEST_DATABASE_URL=postgres://.../portfolio_test bun run db:test-outbox`; it requires a loopback test database with pgvector migrations applied and a superuser test role. It covers mixed-version CRUD for projects, knowledge documents, and blog links, source recreation after tombstone, slug rename, concurrency fencing, and restore behavior. Run it before changing this migration or trigger behavior.

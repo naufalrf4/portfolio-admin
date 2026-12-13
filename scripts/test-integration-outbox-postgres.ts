@@ -18,6 +18,8 @@ const projectId = `outbox-test-${suffix}`;
 const originalSlug = `outbox-test-${suffix}`;
 const renamedSlug = `outbox-renamed-${suffix}`;
 const recycledSlug = `outbox-recycled-${suffix}`;
+const knowledgeId = `outbox-knowledge-${suffix}`;
+const blogId = `outbox-blog-${suffix}`;
 
 try {
   const [{ is_superuser: isSuperuser }] = await sql<{ is_superuser: boolean }[]>`
@@ -31,14 +33,55 @@ try {
     await tx.unsafe(`CREATE ROLE ${runtimeRole} NOLOGIN`);
     await tx.unsafe(`GRANT USAGE ON SCHEMA public TO ${runtimeRole}`);
     await tx.unsafe(`GRANT SELECT, INSERT, UPDATE, DELETE ON public.projects TO ${runtimeRole}`);
+    await tx.unsafe(`GRANT SELECT, INSERT, UPDATE, DELETE ON public.knowledge_docs TO ${runtimeRole}`);
+    await tx.unsafe(`GRANT SELECT, INSERT, UPDATE, DELETE ON public."BlogLink" TO ${runtimeRole}`);
 
+    await tx.unsafe(`SET LOCAL ROLE ${runtimeRole}`);
     await tx`
       INSERT INTO public.projects (id, title, slug, summary, description, category, "updatedAt")
       VALUES (${projectId}, 'Outbox test project', ${originalSlug}, 'summary', 'description', 'test', now())
     `;
-    await tx.unsafe(`SET LOCAL ROLE ${runtimeRole}`);
+    const [createdProject] = await tx<{ title: string }[]>`
+      SELECT title FROM public.projects WHERE id = ${projectId}
+    `;
+    if (createdProject?.title !== 'Outbox test project') throw new Error('Mixed-version role could not read a created project.');
     await tx`UPDATE public.projects SET slug = ${renamedSlug}, "updatedAt" = now() WHERE id = ${projectId}`;
+
+    await tx`
+      INSERT INTO public.knowledge_docs (id, filename, content, "updatedAt")
+      VALUES (${knowledgeId}, 'outbox-test.md', 'created', now())
+    `;
+    const [createdKnowledge] = await tx<{ content: string }[]>`
+      SELECT content FROM public.knowledge_docs WHERE id = ${knowledgeId}
+    `;
+    if (createdKnowledge?.content !== 'created') throw new Error('Mixed-version role could not read a created knowledge document.');
+    await tx`UPDATE public.knowledge_docs SET content = 'updated' WHERE id = ${knowledgeId}`;
+    await tx`DELETE FROM public.knowledge_docs WHERE id = ${knowledgeId}`;
+
+    await tx`
+      INSERT INTO public."BlogLink" (id, url, title, source, "publishedAt", "updatedAt")
+      VALUES (${blogId}, 'https://example.test/outbox', 'created', 'test', now(), now())
+    `;
+    const [createdBlog] = await tx<{ title: string }[]>`
+      SELECT title FROM public."BlogLink" WHERE id = ${blogId}
+    `;
+    if (createdBlog?.title !== 'created') throw new Error('Mixed-version role could not read a created blog link.');
+    await tx`UPDATE public."BlogLink" SET title = 'updated' WHERE id = ${blogId}`;
+    await tx`DELETE FROM public."BlogLink" WHERE id = ${blogId}`;
     await tx.unsafe('RESET ROLE');
+
+    for (const [sourceType, documentId] of [['knowledge', knowledgeId], ['blog', blogId]] as const) {
+      const events = await tx<{ type: string }[]>`
+        SELECT payload->>'type' AS type FROM public.integration_outbox
+        WHERE payload->>'sourceType' = ${sourceType} AND payload->>'documentId' = ${documentId}
+      `;
+      if (events.length !== 3) {
+        throw new Error(`Expected mixed-version create/update/delete events for ${sourceType}, received ${events.length}.`);
+      }
+      if (!['delete', sourceType].every((type) => events.some((event) => event.type === type))) {
+        throw new Error(`Mixed-version ${sourceType} CRUD did not enqueue the expected content and tombstone events.`);
+      }
+    }
 
     const renamedEvents = await tx<{ idempotency_key: string; payload: { type: string; documentId: string } }[]>`
       SELECT idempotency_key, payload FROM public.integration_outbox
@@ -163,7 +206,6 @@ try {
       SELECT count(*)::int AS count FROM outbox_restore_snapshot
     `;
 
-    await tx`DELETE FROM public.projects WHERE id = ${projectId}`;
     await tx`
       DELETE FROM public.integration_outbox
       WHERE payload->>'sourceType' = 'project'
@@ -171,6 +213,7 @@ try {
     `;
 
     // A data-only restore into an existing schema with enabled triggers queues synthetic work.
+    await tx`DELETE FROM public.projects WHERE id = ${projectId}`;
     await tx`DELETE FROM public.integration_outbox WHERE payload->>'sourceType' = 'project'
       AND payload->>'documentId' IN (${originalSlug}, ${renamedSlug})`;
     await tx.unsafe(`INSERT INTO public.projects SELECT * FROM project_restore_snapshot`);
@@ -246,7 +289,15 @@ try {
       throw new Error('An exhausted processing lease was not moved to dead and cleared.');
     }
 
+    await tx.unsafe(`SET LOCAL ROLE ${runtimeRole}`);
     await tx`DELETE FROM public.projects WHERE id = ${projectId}`;
+    await tx.unsafe('RESET ROLE');
+    const [deletedProjectEvent] = await tx<{ count: number }[]>`
+      SELECT count(*)::int AS count FROM public.integration_outbox
+      WHERE payload->>'sourceType' = 'project' AND payload->>'documentId' = ${renamedSlug}
+        AND payload->>'type' = 'delete'
+    `;
+    if (deletedProjectEvent?.count !== 1) throw new Error('Mixed-version project delete did not enqueue its tombstone.');
     await tx`
       DELETE FROM public.integration_outbox
       WHERE payload->>'sourceType' = 'project'
@@ -259,10 +310,12 @@ try {
         AND source_ref IN (${originalSlug}, ${renamedSlug}, ${recycledSlug}, ${concurrentSlug})
     `;
     await tx.unsafe(`REVOKE ALL ON public.projects FROM ${runtimeRole}`);
+    await tx.unsafe(`REVOKE ALL ON public.knowledge_docs FROM ${runtimeRole}`);
+    await tx.unsafe(`REVOKE ALL ON public."BlogLink" FROM ${runtimeRole}`);
     await tx.unsafe(`REVOKE USAGE ON SCHEMA public FROM ${runtimeRole}`);
     await tx.unsafe(`DROP ROLE ${runtimeRole}`);
   });
-  console.log('PostgreSQL outbox checks passed: mixed-version write, slug rename, recreation after outbox history removal, concurrent delete/recreate revision fencing, unsafe data-only restore detection, and trigger-disabled restore.');
+  console.log('PostgreSQL outbox checks passed: mixed-version CRUD for projects, knowledge, and blog links; slug rename; recreation after outbox history removal; concurrent delete/recreate fencing; and restore checks.');
 } finally {
   await sql.end();
 }
