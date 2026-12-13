@@ -104,7 +104,7 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
                   subject: reply.replySubject,
                   html: contactReplyTemplate(reply),
                 },
-                `contact-reply:${id}:${await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${reply.replySubject}\n${reply.replyMessage}`)).then((hash) => Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join(''))}`
+                `contact-reply:${crypto.randomUUID()}`
               );
               const [updated] = await tx
                 .update(contactForms)

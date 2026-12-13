@@ -14,15 +14,24 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const result = await dispatchPendingNotifications({
-      send: sendMessage,
-      sendPush,
-      sleep: async (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
-    });
+    let result: Awaited<ReturnType<typeof dispatchPendingNotifications>> | undefined;
+    let notificationFailed = false;
+    try {
+      result = await dispatchPendingNotifications({
+        send: sendMessage,
+        sendPush,
+        sleep: async (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+      });
+    } catch {
+      notificationFailed = true;
+    }
     const integrations = await dispatchIntegrationOutbox();
+    if (notificationFailed) {
+      return serverErrorResponse('Notification dispatch failed; integration outbox still ran');
+    }
     return successResponse({
       success: true,
-      ...result,
+      ...result!,
       integrations,
       timestamp: new Date().toISOString(),
     });

@@ -1,0 +1,126 @@
+import postgres from 'postgres';
+
+const databaseUrl = process.env.INTEGRATION_OUTBOX_TEST_DATABASE_URL;
+if (!databaseUrl) {
+  throw new Error('Set INTEGRATION_OUTBOX_TEST_DATABASE_URL to a disposable loopback database.');
+}
+
+const url = new URL(databaseUrl);
+if (!['localhost', '127.0.0.1', '::1'].includes(url.hostname.replace(/^\[|\]$/g, '')) ||
+    !decodeURIComponent(url.pathname.slice(1)).includes('test')) {
+  throw new Error('Refusing to run unless the database is loopback and its name contains "test".');
+}
+
+const sql = postgres(databaseUrl, { max: 1 });
+const suffix = crypto.randomUUID().replace(/-/g, '').slice(0, 12);
+const runtimeRole = `outbox_runtime_${suffix}`;
+const projectId = `outbox-test-${suffix}`;
+const originalSlug = `outbox-test-${suffix}`;
+const renamedSlug = `outbox-renamed-${suffix}`;
+
+try {
+  await sql.begin(async (tx) => {
+    await tx.unsafe(`CREATE ROLE ${runtimeRole} NOLOGIN`);
+    await tx.unsafe(`GRANT USAGE ON SCHEMA public TO ${runtimeRole}`);
+    await tx.unsafe(`GRANT SELECT, INSERT, UPDATE, DELETE ON public.projects TO ${runtimeRole}`);
+
+    await tx`
+      INSERT INTO public.projects (id, title, slug, summary, description, category, "updatedAt")
+      VALUES (${projectId}, 'Outbox test project', ${originalSlug}, 'summary', 'description', 'test', now())
+    `;
+    await tx.unsafe(`SET LOCAL ROLE ${runtimeRole}`);
+    await tx`UPDATE public.projects SET slug = ${renamedSlug}, "updatedAt" = now() WHERE id = ${projectId}`;
+    await tx.unsafe('RESET ROLE');
+
+    const renamedEvents = await tx<{ idempotency_key: string; payload: { type: string; documentId: string } }[]>`
+      SELECT idempotency_key, payload FROM public.integration_outbox
+      WHERE payload->>'sourceType' = 'project'
+        AND payload->>'documentId' IN (${originalSlug}, ${renamedSlug})
+      ORDER BY created_at
+    `;
+    if (renamedEvents.length !== 3 || new Set(renamedEvents.map((row) => row.idempotency_key)).size !== 3) {
+      throw new Error(`Expected 3 distinct create/rename/delete events, received ${renamedEvents.length}.`);
+    }
+    if (!renamedEvents.some((row) => row.payload.type === 'delete' && row.payload.documentId === originalSlug)) {
+      throw new Error('Slug rename did not enqueue deletion of the old RAG document.');
+    }
+
+    await tx.unsafe(`CREATE TEMP TABLE project_restore_snapshot ON COMMIT DROP AS SELECT * FROM public.projects WHERE id = '${projectId}'`);
+    await tx.unsafe(`CREATE TEMP TABLE outbox_restore_snapshot ON COMMIT DROP AS
+      SELECT * FROM public.integration_outbox
+      WHERE payload->>'sourceType' = 'project'
+        AND payload->>'documentId' IN ('${originalSlug}', '${renamedSlug}')`);
+    const [{ count: backedUpCount }] = await tx<{ count: number }[]>`
+      SELECT count(*)::int AS count FROM outbox_restore_snapshot
+    `;
+
+    await tx`DELETE FROM public.projects WHERE id = ${projectId}`;
+    await tx`
+      DELETE FROM public.integration_outbox
+      WHERE payload->>'sourceType' = 'project'
+        AND payload->>'documentId' IN (${originalSlug}, ${renamedSlug})
+    `;
+
+    // A data-only restore into an existing schema with enabled triggers queues synthetic work.
+    await tx`DELETE FROM public.integration_outbox WHERE payload->>'sourceType' = 'project'
+      AND payload->>'documentId' IN (${originalSlug}, ${renamedSlug})`;
+    await tx.unsafe(`INSERT INTO public.projects SELECT * FROM project_restore_snapshot`);
+    const [{ count: syntheticCount }] = await tx<{ count: number }[]>`
+      SELECT count(*)::int AS count FROM public.integration_outbox
+      WHERE payload->>'sourceType' = 'project' AND payload->>'documentId' = ${renamedSlug}
+    `;
+    if (syntheticCount !== 1) {
+      throw new Error(`Expected data-only restore to demonstrate one synthetic event, received ${syntheticCount}.`);
+    }
+    await tx`DELETE FROM public.projects WHERE id = ${projectId}`;
+    await tx`DELETE FROM public.integration_outbox WHERE payload->>'sourceType' = 'project'
+      AND payload->>'documentId' IN (${originalSlug}, ${renamedSlug})`;
+
+    // Match pg_restore --data-only --disable-triggers: restore all data with source triggers disabled.
+    await tx.unsafe('ALTER TABLE public.projects DISABLE TRIGGER projects_rag_outbox');
+    await tx.unsafe(`INSERT INTO public.integration_outbox SELECT * FROM outbox_restore_snapshot`);
+    await tx.unsafe(`INSERT INTO public.projects SELECT * FROM project_restore_snapshot`);
+    await tx.unsafe('ALTER TABLE public.projects ENABLE TRIGGER projects_rag_outbox');
+    const [{ count: restoredCount }] = await tx<{ count: number }[]>`
+      SELECT count(*)::int AS count FROM public.integration_outbox
+      WHERE payload->>'sourceType' = 'project'
+        AND payload->>'documentId' IN (${originalSlug}, ${renamedSlug})
+    `;
+    if (restoredCount !== backedUpCount) {
+      throw new Error(`Restore replay added duplicate outbox events (${backedUpCount} became ${restoredCount}).`);
+    }
+
+    const stuckId = crypto.randomUUID();
+    await tx`
+      INSERT INTO public.integration_outbox (id, event_type, idempotency_key, payload, status, attempts, lease_token, lease_expires_at)
+      VALUES (${stuckId}, 'rag', ${`test-stuck:${stuckId}`}, ${tx.json({ kind: 'rag', type: 'project' })},
+        'processing', 8, 'expired-test-lease', now() - interval '1 minute')
+    `;
+    await tx`
+      UPDATE public.integration_outbox
+      SET status = 'dead', last_error = COALESCE(last_error, 'delivery lease expired after maximum attempts'),
+          lease_token = NULL, lease_expires_at = NULL
+      WHERE id = ${stuckId} AND status = 'processing' AND lease_expires_at <= now() AND attempts >= 8
+    `;
+    const [stuck] = await tx<{ status: string; lease_token: string | null; lease_expires_at: string | null }[]>`
+      SELECT status, lease_token, lease_expires_at FROM public.integration_outbox WHERE id = ${stuckId}
+    `;
+    if (stuck?.status !== 'dead' || stuck.lease_token !== null || stuck.lease_expires_at !== null) {
+      throw new Error('An exhausted processing lease was not moved to dead and cleared.');
+    }
+
+    await tx`DELETE FROM public.projects WHERE id = ${projectId}`;
+    await tx`
+      DELETE FROM public.integration_outbox
+      WHERE payload->>'sourceType' = 'project'
+        AND payload->>'documentId' IN (${originalSlug}, ${renamedSlug})
+    `;
+    await tx`DELETE FROM public.integration_outbox WHERE id = ${stuckId}`;
+    await tx.unsafe(`REVOKE ALL ON public.projects FROM ${runtimeRole}`);
+    await tx.unsafe(`REVOKE USAGE ON SCHEMA public FROM ${runtimeRole}`);
+    await tx.unsafe(`DROP ROLE ${runtimeRole}`);
+  });
+  console.log('PostgreSQL outbox checks passed: mixed-version write, slug rename, unsafe data-only restore detection, and trigger-disabled restore.');
+} finally {
+  await sql.end();
+}

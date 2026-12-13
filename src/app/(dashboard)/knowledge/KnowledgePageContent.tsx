@@ -124,7 +124,6 @@ export function KnowledgePageContent() {
       });
       const data = await response.json();
       if (data.success) {
-        setDocs((prev) => prev.map((doc) => (doc.id === id ? { ...doc, indexed: true } : doc)));
         return true;
       }
       return false;

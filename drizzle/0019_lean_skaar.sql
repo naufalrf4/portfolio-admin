@@ -28,6 +28,9 @@ DECLARE
 	resource_type_name text;
 	is_visible boolean;
 	event_id text := gen_random_uuid()::text;
+	delete_event_id text;
+	event_key text;
+	delete_event_key text;
 BEGIN
 	IF TG_OP = 'UPDATE' AND TG_TABLE_NAME = 'knowledge_docs'
 		AND (to_jsonb(NEW) - 'updatedAt' - 'updated_at' - 'indexed') = (to_jsonb(OLD) - 'updatedAt' - 'updated_at' - 'indexed')
@@ -55,23 +58,25 @@ BEGIN
 	resource_revision := clock_timestamp();
 	IF TG_OP = 'UPDATE' AND TG_TABLE_NAME = 'projects' THEN
 		IF OLD.slug <> NEW.slug THEN
+			delete_event_id := gen_random_uuid()::text;
+			delete_event_key := 'rag:' || delete_event_id;
 			INSERT INTO public.integration_outbox (id, event_type, idempotency_key, payload)
 			VALUES (
-				gen_random_uuid()::text, 'rag', 'rag:' || event_id,
+				delete_event_id, 'rag', delete_event_key,
 				jsonb_build_object('kind', 'rag', 'type', 'delete', 'documentId', OLD.slug,
-					'sourceType', 'project', 'sourceRevision', resource_revision::text)
+					'sourceType', 'project', 'sourceRevision', resource_revision::text,
+					'idempotencyKey', delete_event_key)
 			);
 		END IF;
 	END IF;
+	event_key := 'rag:' || event_id;
 	INSERT INTO public.integration_outbox (id, event_type, idempotency_key, payload)
 	VALUES (
-		event_id,
-		'rag',
-		'rag:' || event_id,
+		event_id, 'rag', event_key,
 		jsonb_build_object(
 			'kind', 'rag', 'type', CASE WHEN is_visible THEN resource_type ELSE 'delete' END,
 			'documentId', resource_id, 'sourceType', resource_type_name,
-			'sourceRevision', resource_revision::text, 'idempotencyKey', 'rag:' || event_id
+			'sourceRevision', resource_revision::text, 'idempotencyKey', event_key
 		)
 	);
 	IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;

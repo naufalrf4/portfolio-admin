@@ -85,11 +85,10 @@ export function EditKnowledgePageContent({ id }: EditKnowledgePageContentProps) 
         method: 'POST',
       });
       const data = await response.json();
-      if (data.success) {
-        setDoc((prev) => (prev ? { ...prev, indexed: true } : null));
-      }
+      return Boolean(data.success);
     } catch (error) {
       void error;
+      return false;
     } finally {
       setIsIngesting(false);
     }

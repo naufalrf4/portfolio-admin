@@ -50,11 +50,21 @@ type ClaimedEvent = {
 async function claimEvents(): Promise<ClaimedEvent[]> {
   const leaseToken = randomUUID();
   return db.transaction(async (tx) => {
+    await tx.execute(sql`
+      UPDATE integration_outbox
+      SET status = 'dead',
+          last_error = COALESCE(last_error, 'delivery lease expired after maximum attempts'),
+          lease_token = NULL,
+          lease_expires_at = NULL
+      WHERE status = 'processing'
+        AND lease_expires_at <= now()
+        AND attempts >= ${MAX_ATTEMPTS}
+    `);
     const rows = await tx.execute<ClaimedEvent>(sql`
       WITH candidates AS (
         SELECT id FROM integration_outbox
         WHERE (status IN ('pending', 'failed') AND next_attempt_at <= now())
-          OR (status = 'processing' AND lease_expires_at <= now())
+          OR (status = 'processing' AND lease_expires_at <= now() AND attempts < ${MAX_ATTEMPTS})
         ORDER BY created_at
         LIMIT ${CLAIM_LIMIT}
         FOR UPDATE SKIP LOCKED

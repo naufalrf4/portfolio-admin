@@ -422,6 +422,7 @@ export const ragIngestionRuns = rag.table(
       .default(sql`'{}'::jsonb`)
       .notNull(),
     idempotencyKey: text('idempotency_key'),
+    attemptToken: text('attempt_token'),
     status: varchar({ length: 32 }).default('pending').notNull(),
     chunksWritten: integer('chunks_written').default(0).notNull(),
     errorMessage: text('error_message'),

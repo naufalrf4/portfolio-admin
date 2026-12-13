@@ -1,0 +1,1 @@
+ALTER TABLE "rag"."ingestion_runs" ADD COLUMN "attempt_token" text;
