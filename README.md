@@ -10,7 +10,7 @@ Migrations `0019` through `0027` add the durable email and RAG outbox, ingestion
 
 Migration `0025` reconciles current rows, RAG documents and retained outbox revisions with an explicit time zone. Invalid, zone-less or non-finite revisions stay in the outbox for review. Migration `0026` restricts the registry and helper functions. Migration `0027` captures each delete or rename tombstone when allocated, then publishes successful inserts and updates from the stored row in UTC. Skipped conflicts may leave gaps in revision numbers.
 
-Verify the schema and permissions with the new migrator first. Start Admin and the **updated RAG** service with dispatch stopped. Confirm both are healthy before enabling dispatch. To roll back, stop dispatch, rerun the new verifier and switch only the Admin runtime. Keep its restricted login, the new schema, migrator, verifier and RAG. An older Admin can still write source rows through owner-run triggers. Queued events wait for the new dispatcher. The old verifier rejects a newer schema.
+Verify the schema and permissions with the new migrator first. Start Admin and the **updated RAG** service with dispatch stopped. The same cron route handles Telegram, Web Push, email and RAG. Agree on a pause for all four, stop existing callers and check both outboxes when resuming. Confirm service health and the RAG ingest contract before enabling dispatch. Before ownership or schema changes, abort by retaining the previous deployment. After migration, stop dispatch, rerun the new verifier and switch only the Admin runtime. Keep its restricted login, the new schema, migrator, verifier and RAG. An older Admin can still write source rows through owner-run triggers. Queued events wait for the new dispatcher. The old verifier rejects a newer schema.
 
 ### Revision registry migration window
 
@@ -51,7 +51,7 @@ To test backfill on a disposable loopback copy at `0024` whose name contains `te
 
 ### Permission gate for upgrades and restores
 
-Use three direct PostgreSQL logins without elevated attributes or role memberships. Require owner approval for provisioning, changes to ownership or grants, credentials and cutover. Rehearse against an isolated restore first. Keep the previous shared login and all service clients disconnected during cutover.
+Use three direct PostgreSQL logins without elevated attributes or role memberships in either direction. Require owner approval for provisioning, changes to ownership or grants, credentials and cutover. Rehearse against an isolated restore first. Keep the previous shared login and all service clients disconnected during cutover.
 
 | Login | Use | Required access |
 | --- | --- | --- |
@@ -78,12 +78,28 @@ bun run db:role-plan > reviewed-grants.sql
 
 The read-only inventory requires exactly the journal prefix through `0018` and a single owner of the 36 managed objects plus the journal sequence. It proposes [schema](https://www.postgresql.org/docs/17/sql-alterschema.html), [type](https://www.postgresql.org/docs/17/sql-altertype.html) and [table](https://www.postgresql.org/docs/17/sql-altertable.html) ownership changes. The serial sequence follows the journal table. Database ownership, the public schema, pgvector, dormant Prisma objects and unrelated tables stay unchanged. Stop on mixed ownership or a different baseline and review a target-specific plan. Skip ownership transfer on a fresh database or a restore already owned by the migrator.
 
-1. After approval, stop writers, dispatch and old sessions. Recheck the inventory against the approved plan. Have the DBA apply `ownership.sql` in one transaction with `psql -X -v ON_ERROR_STOP=1 --single-transaction -f ownership.sql` against the approved target. The DBA must have authority to transfer these objects. No role memberships are needed by either runtime. Prevent old service credentials from reconnecting.
-2. Use the migration login for `TARGET_DB`. Run `DATABASE_URL="$TARGET_DB" bun run db:preflight` **before** RAG bootstrap and `db:migrate`. From `0018` onward, preflight and verification check ownership of the objects expected at that journal version. The bootstrap and migration commands alone do not perform those checks.
-3. With clients still stopped, apply the reviewed [grant](https://www.postgresql.org/docs/current/ddl-priv.html) proposal as the migration owner in a separate transaction after migration. Newly created tables must exist by this point. For an isolated restore, follow the additional ACL replay and isolation checks below. Grant CONNECT to both runtime logins while the network remains restricted.
-4. Run `DATABASE_URL="$TARGET_DB" bun run db:verify` and the two login probes below before startup. Require verification through `0027` and the message `Admin and RAG runtime privileges verified`. Stop on any error. Future runtime queries may need a reviewed change to `scripts/runtime-roles.ts`.
+[PostgreSQL grants CONNECT to PUBLIC by default](https://www.postgresql.org/docs/17/ddl-priv.html). Revoking a direct grant alone leaves that path open. Review backup, monitoring, legacy and provider access with the DBA before restricting the database. Keep a separate recovery path. ACLs cannot block superusers or end existing sessions. Isolate the network, stop all callers and drain old connections. If these conditions cannot be met, stop and review a separate database or maintenance plan with the owner.
 
-`bun run db:test-roles` starts and removes a private loopback PostgreSQL cluster. It needs local PostgreSQL binaries, pgvector, Bun and OpenSSL. It tests real password logins, legacy source writes, pgvector DML, denied operations, incorrect roles and grants, a draft digest and phased restore with ACL replay.
+The following is a **DBA proposal** for the approved target. Run in psql with the three role names exported. Review separate revocations for other logins and groups, including the legacy role. Never disable a shared provider role across the cluster.
+
+```sql
+\set ON_ERROR_STOP on
+\getenv migration MIGRATION_ROLE
+\getenv admin ADMIN_APP_ROLE
+\getenv rag RAG_APP_ROLE
+SELECT current_database() AS db \gset
+BEGIN;
+GRANT CONNECT ON DATABASE :"db" TO :"migration";
+REVOKE CONNECT ON DATABASE :"db" FROM PUBLIC, :"admin", :"rag";
+COMMIT;
+```
+
+1. After approval, recheck the inventory, restrict CONNECT and prevent old credentials from reconnecting. Have the DBA apply `ownership.sql` in one transaction with `psql -X -v ON_ERROR_STOP=1 --single-transaction -f ownership.sql` against the approved target. Close the DBA and inventory sessions.
+2. Use the migration login for `TARGET_DB`. Run `DATABASE_URL="$TARGET_DB" bun run db:preflight --isolated-cutover` **before** RAG bootstrap and `db:migrate`. Only the migrator may connect as a non-superuser, and no other client session may remain. The same isolation check runs automatically on preflight while migrations through `0027` are pending. From `0018` onward, preflight and verification check ownership at that journal version. Bootstrap and migration alone skip those checks.
+3. After migration, apply the reviewed object grants as the migration owner in a separate transaction. Close that session and run `DATABASE_URL="$TARGET_DB" bun run db:verify --isolated-cutover` before opening runtime access. For a restore, use the stricter owner and ACL replay procedure below.
+4. With the network still restricted, the DBA can grant both logins direct access using `GRANT CONNECT ON DATABASE :"db" TO :"admin", :"rag";` with the same psql variables. Omit grant options. Keep PUBLIC revoked. Run `DATABASE_URL="$TARGET_DB" bun run db:verify` **without flags** and the two login probes below before startup. Require 28/28 and verified runtime privileges. Stop on any error. Routine preflight permits existing runtime access but rejects PUBLIC CONNECT and grantable runtime CONNECT. Normal verification also requires both direct grants.
+
+`bun run db:test-roles` starts and removes a private loopback PostgreSQL cluster. It needs local PostgreSQL binaries, pgvector, Bun and OpenSSL. It tests real password logins, default and explicit PUBLIC access, stale sessions, inherited and grantable access, legacy source writes, pgvector DML, a draft digest and phased restore with ACL replay.
 
 ### Contact reply retries
 

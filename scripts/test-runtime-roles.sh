@@ -47,6 +47,8 @@ must_fail() {
     exit 1
   fi
 }
+must_fail 'Invalid verification mode' bun run db:preflight --isolated-cutove
+must_fail 'Invalid verification mode' bun run db:verify-restore --isolated-cutover
 must_fail 'Provide distinct' env ADMIN_APP_ROLE='' RAG_APP_ROLE='' bun run db:verify
 must_fail 'Provide distinct' env RAG_APP_ROLE=fixture_admin bun run db:preflight
 must_fail 'dedicated migration login' env MIGRATION_ROLE='' bun run db:preflight
@@ -55,15 +57,46 @@ must_fail 'Missing or overprivileged' env RAG_APP_ROLE=missing_role bun run db:p
 dba_sql -c 'GRANT fixture_admin TO fixture_rag'
 must_fail 'Missing or overprivileged' bun run db:preflight
 dba_sql -c 'REVOKE fixture_admin FROM fixture_rag'
-bun run db:preflight
+# Default NULL datacl includes PUBLIC CONNECT. Revocation must also block real logins.
+must_fail 'PUBLIC CONNECT' bun run db:preflight
+must_fail 'PUBLIC CONNECT' bun run db:preflight --isolated-cutover
+owner_sql -c 'REVOKE CONNECT ON DATABASE role_test FROM PUBLIC'
+must_fail 'permission denied for database' env PGPASSWORD="$admin_key" psql -X -h 127.0.0.1 -U fixture_admin -d role_test -c 'SELECT 1'
+must_fail 'permission denied for database' env PGPASSWORD="$rag_key" psql -X -h 127.0.0.1 -U fixture_rag -d role_test -c 'SELECT 1'
+dba_sql -c 'CREATE ROLE fixture_old LOGIN; CREATE ROLE fixture_group; GRANT fixture_group TO fixture_old; GRANT CONNECT ON DATABASE role_test TO fixture_group'
+must_fail 'Cutover requires' bun run db:preflight --isolated-cutover
+must_fail 'Cutover requires' bun run db:preflight
+dba_sql -c 'REVOKE CONNECT ON DATABASE role_test FROM fixture_group'
+# Hold another session open for the duration of the check, without a timed sleep.
+owner_sql -c '\! bun run db:preflight --isolated-cutover' >"$work/session" 2>&1
+grep -Fq 'Cutover requires' "$work/session"
+bun run db:preflight --isolated-cutover
 bun run db:migrate
-must_fail 'needs SELECT, INSERT and UPDATE' bun run db:verify
+must_fail 'needs SELECT, INSERT and UPDATE' bun run db:verify --isolated-cutover
 bun run db:role-plan >"$work/grants.sql"
 owner_sql --single-transaction -f "$work/grants.sql"
+bun run db:verify --isolated-cutover
+owner_sql -c 'GRANT CONNECT ON DATABASE role_test TO PUBLIC'
+must_fail 'PUBLIC CONNECT' bun run db:verify
+must_fail 'PUBLIC CONNECT' bun run db:verify --isolated-cutover
+must_fail 'Restore target' bun run db:verify-restore
 owner_sql -c 'REVOKE CONNECT ON DATABASE role_test FROM PUBLIC'
 must_fail 'need CONNECT' bun run db:verify
 bun run db:verify-restore
-owner_sql -c 'GRANT CONNECT ON DATABASE role_test TO fixture_admin, fixture_rag'
+owner_sql -c 'GRANT CONNECT ON DATABASE role_test TO fixture_admin'
+dba_sql -c 'GRANT fixture_admin TO fixture_old'
+must_fail 'Missing or overprivileged' bun run db:verify
+dba_sql -c 'REVOKE fixture_admin FROM fixture_old'
+must_fail 'need CONNECT' bun run db:verify
+must_fail 'Cutover requires' bun run db:preflight --isolated-cutover
+owner_sql -c 'GRANT CONNECT ON DATABASE role_test TO fixture_rag WITH GRANT OPTION'
+must_fail 'CONNECT WITH GRANT OPTION' bun run db:verify
+must_fail 'CONNECT WITH GRANT OPTION' bun run db:preflight
+owner_sql -c 'REVOKE GRANT OPTION FOR CONNECT ON DATABASE role_test FROM fixture_rag'
+owner_sql -c 'GRANT CONNECT ON DATABASE role_test TO PUBLIC'
+must_fail 'PUBLIC CONNECT' bun run db:verify
+owner_sql -c 'REVOKE CONNECT ON DATABASE role_test FROM PUBLIC'
+bun run db:preflight
 must_fail 'Restore target' bun run db:verify-restore
 must_fail 'restore database owner' psql -X -q -v ON_ERROR_STOP=1 -h "$work" -U fixture_admin -d role_test -f scripts/verify-rag-restore-isolation.sql
 bun run db:verify
@@ -160,4 +193,4 @@ psql -X -q -v ON_ERROR_STOP=1 -h "$work" -U fixture_dba -d restore_test \
 owner_sql -c "UPDATE drizzle.__drizzle_migrations SET hash='f1746ab983abbf1674b11d6a8541d20e2009cde800fb3c0ef767cf53577e13c3' WHERE created_at=1797146586121"
 must_fail 'unknown 0025 hash' bun run db:preflight
 must_fail 'unknown 0025 hash' bun run db:verify
-echo 'Runtime separation, legacy writes, invalid grants and 0025 draft checks passed.'
+echo 'Isolation, direct CONNECT, runtime separation, legacy writes, phased restore and 0025 draft checks passed.'

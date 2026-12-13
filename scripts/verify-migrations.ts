@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import postgres from 'postgres';
 import { withMigrationLockTimeout } from './migration-connection';
 import { managedOwnership, printOwnershipPlan } from './managed-ownership';
-import { runtimeRoles, verifyLogins, verifyTableAccess } from './runtime-roles';
+import { runtimeRoles, verifyDatabaseAccess, verifyLogins, verifyTableAccess } from './runtime-roles';
 
 // Compares the drizzle journal on disk against drizzle.__drizzle_migrations in
 // the database. A migration that exists in git but never reached the database is
@@ -33,10 +33,16 @@ const journalPath = join(import.meta.dir, '..', 'drizzle', 'meta', '_journal.jso
 const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as Journal;
 const sql = postgres(withMigrationLockTimeout(databaseUrl), { max: 1, onnotice: () => {} });
 const preflight = process.argv.includes('--preflight');
+const isolatedCutover = process.argv.includes('--isolated-cutover');
 const isolatedRestore = process.argv.includes('--isolated-restore');
 const ownershipPlan = process.argv.includes('--ownership-plan');
 
 try {
+  const flags = process.argv.slice(2);
+  if (flags.some(flag => !['--preflight', '--isolated-cutover', '--isolated-restore', '--ownership-plan'].includes(flag))
+      || ((ownershipPlan || isolatedRestore) && flags.length !== 1)) {
+    throw new Error('Invalid verification mode. Use one documented database command.');
+  }
   const roles = runtimeRoles();
   await sql.begin('read only', async (tx) => {
     const migration = await verifyLogins(tx, roles, ownershipPlan);
@@ -75,18 +81,17 @@ try {
     const last = journal.entries[applied.length - 1]?.idx ?? -1;
     if (ownershipPlan) return printOwnershipPlan(tx, migration, last);
     if (last >= 18) await managedOwnership(tx, last, migration);
-    if (preflight) return;
-    if (applied.length < journal.entries.length) {
-      throw new Error(`Pending migrations starting at ${journal.entries[applied.length]?.tag}. Run db:migrate.`);
-    }
     if (isolatedRestore) {
       await tx.file(new URL('./verify-rag-restore-isolation.sql', import.meta.url));
     } else {
-      const [access] = await tx`
-        SELECT has_database_privilege(${roles.admin}, current_database(), 'CONNECT')
-           AND has_database_privilege(${roles.rag}, current_database(), 'CONNECT') AS allowed
-      `;
-      if (!access?.allowed) throw new Error('Both runtime logins need CONNECT before startup.');
+      // An initial automatic startup must not migrate the outbox with clients
+      // still connected. Subsequent preflight runs allow the two runtime logins.
+      const isolate = isolatedCutover || (preflight && last < 27);
+      await verifyDatabaseAccess(tx, roles, isolate ? 'cutover' : preflight ? 'preflight' : 'startup');
+    }
+    if (preflight) return;
+    if (applied.length < journal.entries.length) {
+      throw new Error(`Pending migrations starting at ${journal.entries[applied.length]?.tag}. Run db:migrate.`);
     }
     await tx`SELECT set_config('portfolio.admin_role', ${roles.admin}, true)`;
     await tx.file(new URL('./verify-rag-acl.sql', import.meta.url));
@@ -97,7 +102,11 @@ try {
       await verifyTableAccess(tx, kind, roles[kind]);
     }
   });
-  if (!ownershipPlan) console.log(preflight ? 'Migration preflight passed' : 'db:verify ok: Admin and RAG runtime privileges verified');
+  if (isolatedCutover || isolatedRestore) {
+    console.log('Isolation checks passed. Keep clients stopped until db:verify succeeds without flags.');
+  } else if (!ownershipPlan) {
+    console.log(preflight ? 'Migration preflight passed' : 'db:verify ok: Admin and RAG runtime privileges verified');
+  }
 } catch (error) {
   console.error('db:verify FAILED:', error instanceof Error ? error.message : 'Database verification failed');
   process.exitCode = 1;

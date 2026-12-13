@@ -52,7 +52,7 @@ export async function verifyLogins(tx: TransactionSql, roles: ReturnType<typeof 
   for (const login of [migration, roles.admin, roles.rag]) {
     const [role] = await tx`
       SELECT rolcanlogin AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)
-        AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid) AS dedicated,
+        AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid OR roleid = r.oid) AS dedicated,
         has_database_privilege(r.oid, current_database(), 'CREATE') OR EXISTS (
           SELECT 1 FROM pg_database WHERE datname = current_database() AND datdba = r.oid
         ) OR EXISTS (
@@ -71,6 +71,49 @@ export async function verifyLogins(tx: TransactionSql, roles: ReturnType<typeof 
     }
   }
   return migration;
+}
+
+// Effective CONNECT alone also succeeds on a new database through PUBLIC.
+// During handoff, check existing sessions too: a REVOKE only affects new ones.
+export async function verifyDatabaseAccess(
+  tx: TransactionSql,
+  roles: ReturnType<typeof runtimeRoles>,
+  phase: 'cutover' | 'preflight' | 'startup',
+) {
+  const grants = await tx`
+    SELECT acl.grantee = 0 AS public_access, r.rolname, acl.is_grantable
+    FROM pg_database db
+    CROSS JOIN LATERAL aclexplode(coalesce(db.datacl, acldefault('d', db.datdba))) acl
+    LEFT JOIN pg_roles r ON r.oid = acl.grantee
+    WHERE db.datname = current_database() AND acl.privilege_type = 'CONNECT'
+  `;
+  if (grants.some(grant => grant.public_access)) {
+    throw new Error('Revoke PUBLIC CONNECT on the target database before migration or startup.');
+  }
+  for (const login of [roles.admin, roles.rag]) {
+    const direct = grants.filter(grant => grant.rolname === login);
+    if (direct.some(grant => grant.is_grantable)) {
+      throw new Error(`Remove CONNECT WITH GRANT OPTION from ${login}.`);
+    }
+    if (phase === 'startup' && !direct.length) {
+      throw new Error('Both runtime logins need CONNECT granted directly before startup.');
+    }
+  }
+  if (phase === 'cutover') {
+    const [access] = await tx`
+      SELECT EXISTS (
+        SELECT 1 FROM pg_roles
+        WHERE rolcanlogin AND NOT rolsuper AND rolname <> current_user
+          AND has_database_privilege(oid, current_database(), 'CONNECT')
+      ) OR EXISTS (
+        SELECT 1 FROM pg_stat_activity
+        WHERE datname = current_database() AND pid <> pg_backend_pid() AND usename IS NOT NULL
+      ) AS other_clients
+    `;
+    if (access?.other_clients !== false) {
+      throw new Error('Cutover requires no other clients and only the migrator may connect as a non-superuser.');
+    }
+  }
 }
 
 export async function verifyTableAccess(tx: TransactionSql, kind: keyof typeof access, login: string) {
