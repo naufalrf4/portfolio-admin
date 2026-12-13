@@ -1,6 +1,6 @@
 import { createId } from '@paralleldrive/cuid2';
 import { db } from '@/lib/db';
-import { eq, count, desc } from 'drizzle-orm';
+import { and, eq, count, desc, sql } from 'drizzle-orm';
 import { knowledgeDocs } from '@/lib/db/schema';
 import type {
   CreateKnowledgeDocInput,
@@ -69,7 +69,10 @@ export class KnowledgeDocsService {
       .update(knowledgeDocs)
       .set({
         ...data,
-        indexed: false,
+        // The source trigger skips unchanged saves, so no new job will confirm them.
+        indexed: sql`${knowledgeDocs.indexed}
+          AND ${knowledgeDocs.filename} = ${data.filename ?? knowledgeDocs.filename}
+          AND ${knowledgeDocs.content} = ${data.content ?? knowledgeDocs.content}`,
         updatedAt: new Date().toISOString(),
       })
       .where(eq(knowledgeDocs.id, id))
@@ -83,14 +86,13 @@ export class KnowledgeDocsService {
     return deleted;
   }
 
-  async markIndexed(id: string) {
+  async markIndexed(id: string, expectedUpdatedAt: string) {
     const [updated] = await db
       .update(knowledgeDocs)
-      .set({ indexed: true, updatedAt: new Date().toISOString() })
-      .where(eq(knowledgeDocs.id, id))
+      .set({ indexed: true })
+      .where(and(eq(knowledgeDocs.id, id), eq(knowledgeDocs.updatedAt, expectedUpdatedAt)))
       .returning();
-    if (!updated) throw new Error('Knowledge doc not found');
-    return updated;
+    return updated ?? null;
   }
 
   async getAllForExport() {

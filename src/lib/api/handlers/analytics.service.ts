@@ -247,7 +247,7 @@ export class AnalyticsService {
     try {
       const gaOverview = await getGaOverview(days);
       if (gaOverview) {
-        return gaOverview;
+        return { ...gaOverview, visitorMetric: 'totalUsers' as const };
       }
     } catch (error) {
       logger.error('[AnalyticsService] Failed to load GA overview, falling back to internal analytics', error);
@@ -297,7 +297,10 @@ export class AnalyticsService {
 
     return {
       totalViews: totalViewsResult[0].value,
+      // Keep the numeric field for clients that predate the metric label.
+      visitorMetric: 'sessions' as const,
       uniqueVisitors: uniqueSessions.length,
+      uniqueSessions: uniqueSessions.length,
       totalEvents: totalEventsResult[0].value,
       topPages: topPagesData.map((item) => ({
         page: item.page,

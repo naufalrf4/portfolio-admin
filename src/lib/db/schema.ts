@@ -16,6 +16,8 @@ import {
   pgEnum,
   customType,
   uuid,
+  primaryKey,
+  check,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
@@ -312,6 +314,13 @@ export const ragDocuments = rag.table(
       .notNull(),
     contentHash: varchar('content_hash', { length: 64 }),
     contentExcerpt: text('content_excerpt'),
+    sourceRevision: timestamp('source_revision', {
+      precision: 6,
+      withTimezone: true,
+      mode: 'string',
+    })
+      .default(sql`'epoch'::timestamptz`)
+      .notNull(),
     lastIngestedAt: timestamp('last_ingested_at', { withTimezone: true, mode: 'string' }),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
       .default(sql`CURRENT_TIMESTAMP`)
@@ -414,6 +423,8 @@ export const ragIngestionRuns = rag.table(
     requestPayload: jsonb('request_payload')
       .default(sql`'{}'::jsonb`)
       .notNull(),
+    idempotencyKey: text('idempotency_key'),
+    attemptToken: text('attempt_token'),
     status: varchar({ length: 32 }).default('pending').notNull(),
     chunksWritten: integer('chunks_written').default(0).notNull(),
     errorMessage: text('error_message'),
@@ -434,6 +445,7 @@ export const ragIngestionRuns = rag.table(
       'btree',
       table.status.asc().nullsLast().op('text_ops')
     ),
+    uniqueIndex('uq_rag_ingestion_runs_idempotency_key').on(table.idempotencyKey),
     foreignKey({
       columns: [table.documentId],
       foreignColumns: [ragDocuments.id],
@@ -922,10 +934,7 @@ export const notificationPreferences = pgTable(
     updatedAt: timestamp({ precision: 3, withTimezone: true, mode: 'string' }).notNull(),
   },
   (table) => [
-    unique('notification_preferences_event_type_channel_unique').on(
-      table.eventType,
-      table.channel
-    ),
+    unique('notification_preferences_event_type_channel_unique').on(table.eventType, table.channel),
   ]
 );
 
@@ -1016,5 +1025,59 @@ export const notificationOutbox = pgTable(
       'btree',
       table.notificationId.asc().nullsLast().op('text_ops')
     ),
+  ]
+);
+
+export const integrationOutbox = pgTable(
+  'integration_outbox',
+  {
+    id: text().primaryKey().notNull(),
+    eventType: text('event_type').notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    payload: jsonb().notNull(),
+    status: text().default('pending').notNull(),
+    attempts: integer().default(0).notNull(),
+    nextAttemptAt: timestamp('next_attempt_at', {
+      precision: 3,
+      withTimezone: true,
+      mode: 'string',
+    })
+      .default(sql`CURRENT_TIMESTAMP`)
+      .notNull(),
+    leaseToken: text('lease_token'),
+    leaseExpiresAt: timestamp('lease_expires_at', {
+      precision: 3,
+      withTimezone: true,
+      mode: 'string',
+    }),
+    lastError: text('last_error'),
+    createdAt: timestamp('created_at', { precision: 3, withTimezone: true, mode: 'string' })
+      .default(sql`CURRENT_TIMESTAMP`)
+      .notNull(),
+    sentAt: timestamp('sent_at', { precision: 3, withTimezone: true, mode: 'string' }),
+  },
+  (table) => [
+    unique('integration_outbox_idempotency_key_unique').on(table.idempotencyKey),
+    index('integration_outbox_claim_idx').on(table.status, table.nextAttemptAt, table.createdAt),
+    index('integration_outbox_lease_expiry_idx')
+      .on(table.leaseExpiresAt)
+      .where(sql`${table.status} = 'processing'`),
+  ]
+);
+
+export const ragSourceRevisions = pgTable(
+  'rag_source_revisions',
+  {
+    sourceType: text('source_type').notNull(),
+    sourceRef: text('source_ref').notNull(),
+    sourceRevision: timestamp('source_revision', {
+      precision: 3,
+      withTimezone: true,
+      mode: 'string',
+    }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.sourceType, table.sourceRef] }),
+    check('rag_source_revisions_finite', sql`isfinite(${table.sourceRevision})`),
   ]
 );

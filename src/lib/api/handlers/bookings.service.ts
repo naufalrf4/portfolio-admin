@@ -89,8 +89,11 @@ export const bookingsService = {
         timezone: metadata && 'timezone' in metadata ? String(metadata.timezone) : 'Asia/Jakarta',
         notes: booking.notes,
         calendarUrl:
-          metadata && 'googleCalendarUrl' in metadata ? String(metadata.googleCalendarUrl) : null,
-        meetUrl: metadata && 'googleMeetUrl' in metadata ? String(metadata.googleMeetUrl) : null,
+          metadata && 'googleCalendarUrl' in metadata && typeof metadata.googleCalendarUrl === 'string'
+            ? metadata.googleCalendarUrl : null,
+        meetUrl: metadata && 'googleMeetUrl' in metadata && typeof metadata.googleMeetUrl === 'string'
+          ? metadata.googleMeetUrl : null,
+        calendarPending: Boolean(metadata && 'pendingCalendarEventId' in metadata && metadata.pendingCalendarEventId),
         status: booking.status,
         createdAt: booking.createdAt,
         updatedAt: booking.updatedAt,

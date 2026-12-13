@@ -1072,7 +1072,10 @@ async function waitForRagIngestionToSettle() {
 async function main() {
   const now = new Date().toISOString();
   const args = new Set(process.argv.slice(2));
-  const skipIngest = args.has('--skip-ingest');
+  if (args.has('--skip-ingest')) {
+    throw new Error('Seed writes always enqueue per-source events. Use --skip-full-ingest to skip only the extra full export.');
+  }
+  const skipFullIngest = args.has('--skip-full-ingest');
   const runtime = await loadAdminRuntime();
 
   const aboutRow = buildAboutRow(now);
@@ -1101,7 +1104,7 @@ async function main() {
     `Seeded about=${1} projects=${projectRows.length} achievements=${achievementRows.length} profileLinks=${profileLinkRows.length} knowledgeDocs=${knowledgeDocRows.length}`
   );
 
-  if (!skipIngest) {
+  if (!skipFullIngest) {
     await triggerRagIngest();
     await waitForRagIngestionToSettle();
     await reconcileIndexedKnowledgeDocs();

@@ -29,6 +29,10 @@ class EmailServiceError extends Error {
 }
 
 export class EmailService {
+  async sendQueuedEmail(input: { to: string; subject: string; html: string }): Promise<void> {
+    await this.sendEmail(input.to, input.subject, input.html);
+  }
+
   private async sendEmail(to: string, subject: string, html: string): Promise<void> {
     if (!isEmailConfigured()) {
       logger.warn('SMTP not configured, skipping email', { subject });

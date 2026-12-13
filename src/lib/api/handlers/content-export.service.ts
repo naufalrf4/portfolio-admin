@@ -9,6 +9,7 @@ import type {
 } from '@/lib/validations/about.schema';
 
 export interface RagAboutContent {
+  sourceRevision: string;
   bio: string;
   skills: string[];
   experience: ExperienceItem[];
@@ -16,6 +17,7 @@ export interface RagAboutContent {
 }
 
 export interface RagProjectContent {
+  sourceRevision: string;
   title: string;
   slug: string;
   summary: string;
@@ -25,12 +27,14 @@ export interface RagProjectContent {
 }
 
 export interface RagKnowledgeDocument {
+  sourceRevision: string;
   id: string;
   filename: string;
   content: string;
 }
 
 export interface RagBlogContent {
+  sourceRevision: string;
   id: string;
   url: string;
   title: string;
@@ -201,6 +205,7 @@ export class ContentExportService {
 
     if (!about) {
       return {
+        sourceRevision: new Date(0).toISOString(),
         bio: '',
         skills: [],
         experience: [],
@@ -209,6 +214,7 @@ export class ContentExportService {
     }
 
     return {
+      sourceRevision: about.updatedAt,
       bio: about.bio || '',
       skills: normalizeRagSkills(about.skills),
       experience: normalizeExperienceItems(about.experience),
@@ -223,6 +229,7 @@ export class ContentExportService {
 
     return projectsList.map((project) => ({
       title: project.title,
+      sourceRevision: project.updatedAt,
       slug: project.slug,
       summary: project.summary || '',
       description: project.description || '',
@@ -237,6 +244,7 @@ export class ContentExportService {
         id: knowledgeDocs.id,
         filename: knowledgeDocs.filename,
         content: knowledgeDocs.content,
+        sourceRevision: knowledgeDocs.updatedAt,
       })
       .from(knowledgeDocs);
 
@@ -254,6 +262,7 @@ export class ContentExportService {
         tags: blogLink.tags,
         publishedAt: blogLink.publishedAt,
         visible: blogLink.visible,
+        sourceRevision: blogLink.updatedAt,
       })
       .from(blogLink)
       .where(eq(blogLink.visible, true));

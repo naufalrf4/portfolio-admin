@@ -34,10 +34,9 @@ interface KnowledgeTableProps {
   docs: KnowledgeDoc[];
   loading: boolean;
   onDelete: (id: string) => Promise<boolean>;
-  onIngest: (id: string) => Promise<boolean>;
 }
 
-export function KnowledgeTable({ docs, loading, onDelete, onIngest }: KnowledgeTableProps) {
+export function KnowledgeTable({ docs, loading, onDelete }: KnowledgeTableProps) {
   const router = useRouter();
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deletingDoc, setDeletingDoc] = useState<KnowledgeDoc | null>(null);
@@ -142,7 +141,7 @@ export function KnowledgeTable({ docs, loading, onDelete, onIngest }: KnowledgeT
                 </TableCell>
                 <TableCell>
                   <div className="flex items-center justify-end gap-2">
-                    <IngestButton docId={doc.id} indexed={doc.indexed} onIngest={onIngest} />
+                    <IngestButton docId={doc.id} indexed={doc.indexed} compact />
                     <Button
                       variant="ghost"
                       size="icon-sm"

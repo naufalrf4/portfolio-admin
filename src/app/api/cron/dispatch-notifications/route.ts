@@ -3,6 +3,7 @@ import { serverErrorResponse, successResponse } from '@/lib/api/responses';
 import { dispatchPendingNotifications } from '@/lib/services/notificationDispatch.service';
 import { sendMessage } from '@/lib/services/telegramService';
 import { sendPush } from '@/lib/services/webPushService';
+import { dispatchIntegrationOutbox } from '@/lib/services/integrationDispatch';
 
 const CRON_SECRET = process.env.CRON_SECRET;
 
@@ -13,14 +14,29 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const result = await dispatchPendingNotifications({
-      send: sendMessage,
-      sendPush,
-      sleep: async (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+    let result: Awaited<ReturnType<typeof dispatchPendingNotifications>> | undefined;
+    let notificationFailed = false;
+    try {
+      result = await dispatchPendingNotifications({
+        send: sendMessage,
+        sendPush,
+        sleep: async (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+      });
+    } catch {
+      notificationFailed = true;
+    }
+    const integrations = await dispatchIntegrationOutbox();
+    if (notificationFailed) {
+      return serverErrorResponse('Notification dispatch failed; integration outbox still ran');
+    }
+    return successResponse({
+      success: true,
+      ...result!,
+      integrations,
+      timestamp: new Date().toISOString(),
     });
-    return successResponse({ success: true, ...result, timestamp: new Date().toISOString() });
   } catch {
-    return serverErrorResponse('Failed to dispatch notifications');
+    return serverErrorResponse('Integration outbox dispatch failed');
   }
 }
 

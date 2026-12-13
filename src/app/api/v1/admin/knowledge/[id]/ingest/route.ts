@@ -1,13 +1,10 @@
 import { NextRequest } from 'next/server';
 import { withAdminAuthContext } from '@/lib/api/middleware/auth';
-import { knowledgeDocsService } from '@/lib/api/handlers/knowledge-docs.service';
-import { dispatchRagIngest } from '@/lib/services/ragIngest';
-import {
-  errorResponse,
-  notFoundResponse,
-  successResponse,
-  serverErrorResponse,
-} from '@/lib/api/responses';
+import { eq, sql } from 'drizzle-orm';
+import { knowledgeDocs } from '@/lib/db/schema';
+import { db } from '@/lib/db';
+import { enqueueIntegrationEvent } from '@/lib/services/integrationOutbox';
+import { notFoundResponse, successResponse, serverErrorResponse } from '@/lib/api/responses';
 
 interface RouteContext {
   params: Promise<{ id: string }>;
@@ -16,38 +13,41 @@ interface RouteContext {
 async function handlePost(_req: NextRequest, context: RouteContext) {
   try {
     const { id } = await context.params;
-    const doc = await knowledgeDocsService.getById(id);
-
-    if (!doc) {
-      return notFoundResponse('Knowledge document');
-    }
-
-    const result = await dispatchRagIngest({
-      type: 'knowledge',
-      documentId: id,
-    });
-
-    if (!result.ok) {
-      return errorResponse(
-        result.errorMessage || 'Failed to trigger knowledge ingestion',
-        result.status,
-        'RAG_INGEST_FAILED',
+    const queued = await db.transaction(async (tx) => {
+      // Hold this revision until the outbox entry commits, including against a concurrent delete.
+      const [doc] = await tx
+        .select({
+          revision: sql<string>`to_char(${knowledgeDocs.updatedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+        })
+        .from(knowledgeDocs)
+        .where(eq(knowledgeDocs.id, id))
+        .for('share');
+      if (!doc) return false;
+      await enqueueIntegrationEvent(
+        tx,
         {
-          ingest: result,
-        }
+          kind: 'rag',
+          type: 'knowledge',
+          documentId: id,
+          sourceRevision: doc.revision,
+        },
+        `manual-knowledge-ingest:${id}:${crypto.randomUUID()}`
       );
-    }
+      return true;
+    });
+    if (!queued) return notFoundResponse('Knowledge document');
 
     return successResponse(
       {
         success: true,
-        chunksIngested: result.chunksIngested,
+        chunksIngested: 0,
         target: 'rag-service',
+        queued: true,
       },
-      'Document ingested successfully'
+      'Document ingestion queued'
     );
-  } catch (error) {
-    return serverErrorResponse(`Failed to trigger ingestion: ${error}`);
+  } catch {
+    return serverErrorResponse('Failed to queue document ingestion');
   }
 }
 

@@ -57,7 +57,7 @@ export function ContactDetailModal({
   };
 
   const handleReply = async () => {
-    if (!contact || !replyMessage.trim()) {
+    if (!contact || !replySubject.trim() || !replyMessage.trim()) {
       return;
     }
 
@@ -228,7 +228,7 @@ export function ContactDetailModal({
             <Button
               variant="primary"
               onClick={handleReply}
-              disabled={sendingReply || !replyMessage.trim()}
+              disabled={sendingReply || !replySubject.trim() || !replyMessage.trim()}
             >
               {sendingReply ? 'Sending...' : 'Send Reply'}
             </Button>

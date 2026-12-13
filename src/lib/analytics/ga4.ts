@@ -1,5 +1,6 @@
 import { BetaAnalyticsDataClient } from '@google-analytics/data';
 import { logger } from '@/lib/utils/logger';
+import { OVERVIEW_METRICS } from '@/lib/analytics/ga4-metrics';
 
 type GaOverview = {
   totalViews: number;
@@ -89,11 +90,7 @@ export async function getGaOverview(days: number): Promise<GaOverview | null> {
   const [metricsReport] = await client.runReport({
     property,
     dateRanges: getDateRange(days),
-    metrics: [
-      { name: 'screenPageViews' },
-      { name: 'sessions' },
-      { name: 'eventCount' },
-    ],
+    metrics: [...OVERVIEW_METRICS],
   });
 
   const [topPagesReport] = await client.runReport({

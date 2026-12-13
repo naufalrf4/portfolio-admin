@@ -117,23 +117,6 @@ export function KnowledgePageContent() {
     }
   };
 
-  const handleIngest = async (id: string): Promise<boolean> => {
-    try {
-      const response = await fetch(`/api/v1/admin/knowledge/${id}/ingest`, {
-        method: 'POST',
-      });
-      const data = await response.json();
-      if (data.success) {
-        setDocs((prev) => prev.map((doc) => (doc.id === id ? { ...doc, indexed: true } : doc)));
-        return true;
-      }
-      return false;
-    } catch (error) {
-      void error;
-      return false;
-    }
-  };
-
   const handleDeleteLog = async (id: string): Promise<boolean> => {
     try {
       const response = await fetch(`/api/v1/admin/chat-logs/${id}`, {
@@ -197,7 +180,6 @@ export function KnowledgePageContent() {
             docs={docs}
             loading={loading}
             onDelete={handleDelete}
-            onIngest={handleIngest}
           />
         </TabsContent>
 

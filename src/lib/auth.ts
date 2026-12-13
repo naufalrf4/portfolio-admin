@@ -5,7 +5,7 @@ import { db } from '@/lib/db';
 import { eq } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
 import { users } from '@/lib/db/schema';
-import { isEmailAllowed } from '@/lib/auth-security';
+import { getValidatedUserRole, isEmailAllowed } from '@/lib/auth-security';
 
 interface AuthDbCallbacks {
   getUserByEmail(email: string): Promise<{ id: string; role: string } | null>;
@@ -128,9 +128,11 @@ function createAuthConfig(authCallbacks: AuthDbCallbacks) {
         if (trigger === 'update' || trigger === 'signIn' || isStale) {
           if (token.email) {
             const dbUser = await authCallbacks.getUserByEmail(token.email);
+            token.role = getValidatedUserRole(token.email, Boolean(dbUser));
             if (dbUser) {
               token.userId = dbUser.id;
-              token.role = isEmailAllowed(token.email) ? 'ADMIN' : 'USER';
+            } else {
+              delete token.userId;
             }
             token.lastValidated = Date.now();
           }

@@ -21,24 +21,7 @@ import {
 } from '../constants/llm-providers';
 import { LlmSlotCard, type LlmSlotValue } from './LlmSlotCard';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-
-interface LlmConfigResponse {
-  mainProvider: LlmProvider;
-  mainBaseUrl: string;
-  mainApiKeySet: boolean;
-  mainModel: string;
-  fallbackProvider: LlmProvider | null;
-  fallbackBaseUrl: string;
-  fallbackApiKeySet: boolean;
-  fallbackModel: string;
-  embeddingProvider: LlmProvider;
-  embeddingBaseUrl: string;
-  embeddingApiKeySet: boolean;
-  embeddingModel: string;
-  embeddingDimension: number;
-  typesafeApiKeySet: boolean;
-  agentConfig: AgentConfig;
-}
+import { readLlmConfigResponse } from './llm-config-response';
 
 const emptySlot = (provider: LlmProvider, model: string): LlmSlotValue => ({
   provider,
@@ -52,6 +35,8 @@ const emptySlot = (provider: LlmProvider, model: string): LlmSlotValue => ({
 
 export function AiConfigTab() {
   const [loading, setLoading] = useState(true);
+  const [configLoaded, setConfigLoaded] = useState(false);
+  const [configLoadError, setConfigLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -79,10 +64,12 @@ export function AiConfigTab() {
     const load = async () => {
       try {
         const res = await fetch('/api/v1/admin/llm-config');
-        const payload = (await res.json()) as { data: LlmConfigResponse | null };
-        if (!active || !payload.data) return;
+        const payload = await res.json();
+        const d = readLlmConfigResponse(res.ok, res.status, payload);
+        if (!active) return;
+        setConfigLoaded(true);
+        if (!d) return;
 
-        const d = payload.data;
         setMain((prev) => ({
           ...prev,
           provider: d.mainProvider,
@@ -109,9 +96,9 @@ export function AiConfigTab() {
         }
         setEmbeddingDimension(d.embeddingDimension);
         setTypesafeApiKeySet(d.typesafeApiKeySet);
-        setAgentConfig(d.agentConfig ?? DEFAULT_AGENT_CONFIG);
+        setAgentConfig(d.agentConfig);
       } catch {
-        if (active) setError('Failed to load AI config');
+        if (active) setConfigLoadError('Could not load saved AI settings. Reload this page before saving.');
       } finally {
         if (active) setLoading(false);
       }
@@ -296,9 +283,9 @@ export function AiConfigTab() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-[var(--text-secondary)]">
-          Manage the assistant in four sections. Saved changes reach the chat service within 10 seconds.
+          Manage the assistant in four sections. Routing and safety changes reach chat within 10 seconds; provider changes can take up to 30 seconds.
         </p>
-        <Button variant="primary" onClick={handleSave} disabled={saving}>
+        <Button variant="primary" onClick={handleSave} disabled={saving || !configLoaded}>
           {saving ? (
             <Loader2 className="h-4 w-4 mr-2 animate-spin" />
           ) : (
@@ -316,9 +303,16 @@ export function AiConfigTab() {
       )}
 
       {error && (
-        <div className="flex items-center gap-2 rounded-xl border border-[var(--error)]/40 bg-[var(--error)]/10 px-4 py-3 text-sm text-[var(--error)]">
+        <div role="alert" className="flex items-center gap-2 rounded-xl border border-[var(--error)]/40 bg-[var(--error)]/10 px-4 py-3 text-sm text-[var(--error)]">
           <XCircle className="h-4 w-4" />
           {error}
+        </div>
+      )}
+
+      {configLoadError && (
+        <div role="alert" className="flex items-center gap-2 rounded-xl border border-[var(--error)]/40 bg-[var(--error)]/10 px-4 py-3 text-sm text-[var(--error)]">
+          <XCircle className="h-4 w-4" />
+          {configLoadError}
         </div>
       )}
 

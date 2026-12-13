@@ -15,14 +15,18 @@ import {
   isRagServiceTokenValid,
   validateTurnstileToken,
 } from '@/lib/services/turnstile';
-import { emailService } from '@/lib/services/emailService';
 import { EMAIL_CONFIG } from '@/lib/email/config';
+import {
+  bookingConfirmationTemplate,
+  adminBookingNotificationTemplate,
+} from '@/lib/email/templates';
+import { enqueueIntegrationEvent } from '@/lib/services/integrationOutbox';
 import { createId } from '@paralleldrive/cuid2';
 import { getSubmissionContext } from '@/lib/api/submission-context';
 import { checkRateLimit, getRateLimitHeaders } from '@/lib/services/rate-limiter';
 import { notificationService } from '@/lib/services/notificationService';
-import { logger } from '@/lib/utils/logger';
 import { formatJakartaDateKeyLabel, jakartaWallClockToInstant } from '@/lib/utils/date';
+import { logger } from '@/lib/utils/logger';
 
 const publicBookingSchema = z.object({
   slotId: z.string().min(1),
@@ -125,6 +129,18 @@ export async function POST(request: NextRequest) {
     }
 
     const nowStr = new Date().toISOString();
+    let settings: typeof bookingSettings.$inferSelect | undefined;
+    try {
+      [settings] = await db.select().from(bookingSettings).limit(1);
+    } catch (error) {
+      const cause = error instanceof Error && 'cause' in error && error.cause instanceof Error
+        ? error.cause : error;
+      logger.warn('Booking settings lookup failed. Skipping admin email.', {
+        operation: 'bookings.settings',
+        error: cause instanceof Error ? cause.message.split('\n')[0].slice(0, 300) : 'Unknown settings error',
+      });
+    }
+    const dateFormatted = formatJakartaDateKeyLabel(slotResult.date);
     const booking = await db.transaction(async (tx) => {
       const [claimedSlot] = await tx
         .update(bookingSlots)
@@ -161,10 +177,51 @@ export async function POST(request: NextRequest) {
         })
         .returning();
 
+      await enqueueIntegrationEvent(
+        tx,
+        {
+          kind: 'email',
+          to: created.email,
+          subject: 'Booking request received',
+          html: bookingConfirmationTemplate({
+            bookingId: created.id,
+            name: created.name,
+            date: dateFormatted,
+            time: slotResult.time,
+            duration: slotResult.duration,
+          }),
+        },
+        `booking-confirmation:${created.id}`
+      );
+
+      if (settings?.notificationEmail) {
+        await enqueueIntegrationEvent(
+          tx,
+          {
+            kind: 'email',
+            to: settings.notificationEmail,
+            subject: `New booking request: ${created.name}`,
+            html: adminBookingNotificationTemplate({
+              booking: {
+                id: created.id,
+                name: created.name,
+                email: created.email,
+                phone: created.phone,
+                date: dateFormatted,
+                time: slotResult.time,
+                notes: created.notes,
+              },
+              dashboardLink: `${EMAIL_CONFIG.adminDashboardUrl}/bookings?bookingId=${created.id}`,
+              acceptLink: `${EMAIL_CONFIG.adminDashboardUrl}/bookings?bookingId=${created.id}&action=confirm`,
+              rejectLink: `${EMAIL_CONFIG.adminDashboardUrl}/bookings?bookingId=${created.id}&action=cancel`,
+            }),
+          },
+          `booking-admin-notification:${created.id}`
+        );
+      }
+
       return created;
     });
-
-    const dateFormatted = formatJakartaDateKeyLabel(slotResult.date);
 
     const responseData = {
       id: booking.id,
@@ -178,42 +235,6 @@ export async function POST(request: NextRequest) {
       duration: slotResult.duration,
       createdAt: booking.createdAt,
     };
-
-    try {
-      await emailService.sendBookingConfirmation(booking.email, {
-        bookingId: booking.id,
-        name: booking.name,
-        date: dateFormatted,
-        time: slotResult.time,
-        duration: slotResult.duration,
-      });
-    } catch (emailError) {
-      logger.error('[Booking API] User confirmation email failed', emailError);
-    }
-
-    try {
-      const settingsResult = await db.select().from(bookingSettings).limit(1);
-      const settings = settingsResult[0];
-
-      if (settings?.notificationEmail) {
-        await emailService.sendAdminBookingNotification(settings.notificationEmail, {
-          booking: {
-            id: booking.id,
-            name: booking.name,
-            email: booking.email,
-            phone: booking.phone,
-            date: dateFormatted,
-            time: slotResult.time,
-            notes: booking.notes,
-          },
-          dashboardLink: `${EMAIL_CONFIG.adminDashboardUrl}/bookings?bookingId=${booking.id}`,
-          acceptLink: `${EMAIL_CONFIG.adminDashboardUrl}/bookings?bookingId=${booking.id}&action=confirm`,
-          rejectLink: `${EMAIL_CONFIG.adminDashboardUrl}/bookings?bookingId=${booking.id}&action=cancel`,
-        });
-      }
-    } catch (emailError) {
-      logger.error('[Booking API] Admin notification email failed', emailError);
-    }
 
     void notificationService.enqueue('booking.created', {
       name: booking.name,

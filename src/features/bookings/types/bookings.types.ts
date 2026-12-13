@@ -12,6 +12,7 @@ export interface Booking {
   timezone: string;
   notes: string | null;
   calendarUrl?: string | null;
+  calendarPending?: boolean;
   meetUrl?: string | null;
   status: BookingStatus;
   createdAt: string;

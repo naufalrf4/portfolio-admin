@@ -21,7 +21,7 @@ export const GET = withServiceAuth<RouteContext>(
         return notFoundResponse('Knowledge document');
       }
 
-      return successResponse(doc);
+      return successResponse({ ...doc, sourceRevision: doc.updatedAt });
     } catch {
       return serverErrorResponse('Failed to fetch knowledge document');
     }

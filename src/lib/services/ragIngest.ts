@@ -1,10 +1,11 @@
-import { logger } from '@/lib/utils/logger';
-
-type RagIngestType = 'knowledge' | 'project' | 'blog' | 'about' | 'all';
+type RagIngestType = 'knowledge' | 'project' | 'blog' | 'about' | 'all' | 'delete';
 
 interface RagIngestRequest {
   type: RagIngestType;
   documentId?: string;
+  sourceType?: string;
+  sourceRevision?: string;
+  idempotencyKey?: string;
 }
 
 export interface RagIngestResult {
@@ -60,9 +61,11 @@ export async function dispatchRagIngest(request: RagIngestRequest): Promise<RagI
   try {
     const response = await fetch(url, {
       method: 'POST',
+      signal: AbortSignal.timeout(45_000),
       headers: {
         'Content-Type': 'application/json',
         'X-Service-Token': RAG_INGEST_SERVICE_TOKEN,
+        ...(request.idempotencyKey ? { 'Idempotency-Key': request.idempotencyKey } : {}),
       },
       body: JSON.stringify(request),
     });
@@ -85,9 +88,7 @@ export async function dispatchRagIngest(request: RagIngestRequest): Promise<RagI
       status: response.status,
       chunksIngested,
       payload,
-      errorMessage: response.ok
-        ? undefined
-        : toErrorMessage(payload, 'RAG ingest failed for FastAPI service'),
+      errorMessage: response.ok ? undefined : toErrorMessage(payload, 'RAG ingest failed'),
     };
   } catch (error) {
     return {
@@ -95,31 +96,7 @@ export async function dispatchRagIngest(request: RagIngestRequest): Promise<RagI
       ok: false,
       status: 503,
       chunksIngested: 0,
-      errorMessage:
-        error instanceof Error ? error.message : 'Failed to contact FastAPI RAG service',
+      errorMessage: error instanceof Error ? error.message : 'Failed to contact RAG service',
     };
   }
-}
-
-export function queueRagIngest(request: RagIngestRequest): void {
-  void dispatchRagIngest(request)
-    .then((result) => {
-      if (!result.ok) {
-        logger.warn('RAG ingest dispatch failed', {
-          operation: 'ragIngest.queue',
-          type: request.type,
-          documentId: request.documentId,
-          status: result.status,
-          error: result.errorMessage,
-        });
-      }
-    })
-    .catch((error) => {
-      logger.warn('RAG ingest dispatch error', {
-        operation: 'ragIngest.queue',
-        type: request.type,
-        documentId: request.documentId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    });
 }
