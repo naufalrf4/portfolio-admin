@@ -134,6 +134,13 @@
       "when": 1794884770351,
       "tag": "0018_add_typesafe_api_key",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798523822856,
+      "tag": "0019_arcade_runs",
+      "breakpoints": true
     }
   ]
 }

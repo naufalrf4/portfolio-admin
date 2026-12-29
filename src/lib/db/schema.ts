@@ -18,6 +18,7 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
+import type { Game } from '@naufalrf/contracts/arcade';
 
 export const bookingStatus = pgEnum('BookingStatus', [
   'PENDING',
@@ -53,6 +54,32 @@ export const prismaMigrations = pgTable('_prisma_migrations', {
   startedAt: timestamp('started_at', { withTimezone: true, mode: 'string' }).defaultNow().notNull(),
   appliedStepsCount: integer('applied_steps_count').default(0).notNull(),
 });
+
+export const gameRuns = pgTable(
+  'game_runs',
+  {
+    id: uuid().defaultRandom().primaryKey(),
+    game: text().$type<Game>().notNull(),
+    alias: text().notNull(),
+    tokenHash: text('token_hash').notNull(),
+    board: text().notNull(),
+    round: integer().default(0).notNull(),
+    score: integer().default(0).notNull(),
+    streak: integer().default(0).notNull(),
+    lives: integer().default(3).notNull(),
+    lastMoves: text('last_moves'),
+    startedAt: timestamp('started_at', { withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    roundStartedAt: timestamp('round_started_at', { withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    finishedAt: timestamp('finished_at', { withTimezone: true, mode: 'string' }),
+    hiddenAt: timestamp('hidden_at', { withTimezone: true, mode: 'string' }),
+  },
+  (table) => [
+    index('game_runs_recent').on(table.startedAt.desc()),
+    index('game_runs_leaders')
+      .on(table.game, table.score.desc(), table.finishedAt)
+      .where(sql`${table.hiddenAt} is null and ${table.finishedAt} is not null`),
+  ]
+);
 
 export const chatLogs = pgTable(
   'chat_logs',
