@@ -46,7 +46,9 @@ export function boardFor(game: Game, round: number, pick: (max: number) => numbe
   let board = solved;
   const cells = Array.from({ length: 9 }, (_, i) => i);
   for (let i = 0; i < round + 2; i++) {
-    board = flip(board, cells.splice(pick(cells.length), 1)[0]);
+    const [cell] = cells.splice(pick(cells.length), 1);
+    if (cell === undefined) throw new RangeError('Cell outside the board');
+    board = flip(board, cell);
   }
   return board;
 }
