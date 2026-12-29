@@ -32,6 +32,7 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY --from=deps /app/packages ./packages
 COPY package.json bun.lock tsconfig.json next.config.js postcss.config.js ./
 COPY src ./src
+COPY scripts/verify-cv-renderer.mjs ./scripts/
 COPY public ./public
 COPY drizzle ./drizzle
 COPY drizzle.config.ts ./drizzle.config.ts
@@ -40,6 +41,7 @@ COPY eslint.config.mjs ./eslint.config.mjs
 RUN --mount=type=cache,target=/app/.next/cache \
   NODE_OPTIONS=--max-old-space-size=2048 node /app/node_modules/next/dist/bin/next build \
   && test -f .next/standalone/server.js \
+  && node scripts/verify-cv-renderer.mjs \
   && mkdir -p .next/standalone/.next \
   && cp -R .next/static .next/standalone/.next/static
 

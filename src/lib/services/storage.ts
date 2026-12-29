@@ -177,6 +177,22 @@ const ALLOWED_DOCUMENT_TYPES = [
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 
 export class StorageService {
+  async readResume(key: string): Promise<Uint8Array> {
+    if (!/^resumes\/[^/\\?#%]+\.pdf$/i.test(key)) throw new Error('Invalid resume key');
+    const result = await getStorageClient().send(
+      new GetObjectCommand({ Bucket: getBucketName(), Key: key }),
+      { abortSignal: AbortSignal.timeout(8000) }
+    );
+    if (!result.Body || !result.ContentLength || result.ContentLength > MAX_FILE_SIZE) {
+      if (result.Body && 'destroy' in result.Body) result.Body.destroy();
+      throw new Error('Invalid resume size');
+    }
+    const bytes = await result.Body.transformToByteArray();
+    if (bytes.length !== result.ContentLength || Buffer.from(bytes.subarray(0, 5)).toString() !== '%PDF-')
+      throw new Error('Invalid resume');
+    return bytes;
+  }
+
   async uploadFile(file: File, folder: UploadFolder): Promise<UploadResult> {
     this.validateFile(file, folder);
 

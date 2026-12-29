@@ -12,6 +12,15 @@ const nextConfig = {
   reactStrictMode: true,
   output: 'standalone',
   outputFileTracingRoot: WORKSPACE_ROOT,
+  // PDF.js resolves its worker and the native canvas from its own package at
+  // runtime. Include those files in the Bun standalone tree used by Docker.
+  outputFileTracingIncludes: {
+    '/api/v1/public/cv': [
+      './node_modules/.bun/pdfjs-dist@*/node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs',
+      './node_modules/.bun/node_modules/@napi-rs/canvas/**/*',
+      `./node_modules/.bun/node_modules/@napi-rs/canvas-linux-${process.arch}-gnu/**/*`,
+    ],
+  },
   turbopack: {
     root: WORKSPACE_ROOT,
   },
@@ -22,7 +31,7 @@ const nextConfig = {
     cpus: 1,
   },
   transpilePackages: ['react-map-gl', 'mapbox-gl'],
-  serverExternalPackages: ['geoip-lite'],
+  serverExternalPackages: ['geoip-lite', 'pdf-parse'],
   images: {
     remotePatterns: [
       {

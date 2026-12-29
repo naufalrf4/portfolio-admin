@@ -2,6 +2,9 @@
 
 Standalone service repository. Keep its build self-contained and preserve the runtime/API boundary documented in README.md. Secrets belong in deployment environment, never in Git.
 
+- Admin issues ranked boards, scores moves under a database row lock and checks the Turnstile action on start. Never accept scores from a client or include run credentials in the dashboard. Run the opt-in disposable database checks in README.md when changing those rules.
+- The CV preview depends on the native canvas and PDF.js worker in the standalone build. Keep the Docker smoke check when changing the PDF dependencies or Next file tracing.
+
 - The TypeSafe JEv API key is the exception to runtime-only provider secrets: Admin stores it encrypted in `llm_settings`, exposes only a configured/unset state to the browser, and decrypts it only for the service-authenticated internal config response to RAG. Keep `NEXTAUTH_SECRET` stable across deployments because it derives the encryption key.
 
 <!-- BEGIN:nextjs-agent-rules -->
