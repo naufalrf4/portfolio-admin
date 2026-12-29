@@ -75,8 +75,8 @@ function ageRound(id: string) {
   return db
     .update(gameRuns)
     .set({
-      startedAt: sql`${gameRuns.startedAt} - interval '10 seconds'`,
-      roundStartedAt: sql`${gameRuns.roundStartedAt} - interval '10 seconds'`,
+      startedAt: sql`${gameRuns.startedAt} - interval '15 seconds'`,
+      roundStartedAt: sql`${gameRuns.roundStartedAt} - interval '15 seconds'`,
     })
     .where(eq(gameRuns.id, id));
 }
@@ -131,7 +131,7 @@ arcadeTest(
     const input = { id, token, round: '0', moves: board };
     const original = await readRun(id);
     await failure(await post('turn', input), 409);
-    await failure(await post('turn', { ...input, round: '4' }), 400);
+    await failure(await post('turn', { ...input, round: String(rounds) }), 400);
     await failure(await post('turn', { ...input, moves: '999' }), 400);
     await failure(await post('turn', { ...input, token: 'bad' }), 400);
     expect(await readRun(id)).toEqual(original);
@@ -165,7 +165,7 @@ arcadeTest(
         turn: {
           id,
           game: 'echo',
-          board: expect.stringMatching(/^[0-8]{4}$/),
+          board: expect.stringMatching(/^[0-8]{3}$/),
           score: 450,
           lives: 3,
           streak: 0,
@@ -185,7 +185,7 @@ arcadeTest(
     const winner = pair[0].ok ? 0 : 1;
     const accepted = await pair[winner].json();
     const saved = await readRun(id);
-    expect(saved).toMatchObject({ round: 2, score: winner ? 450 : 1050, lives: winner ? 2 : 3 });
+    expect(saved).toMatchObject({ round: 2, score: winner ? 450 : 900, lives: winner ? 2 : 3 });
     expect(await (await attempt(answers[winner])).json()).toEqual(accepted);
     await failure(await attempt(answers[1 - winner]), 409);
     await failure(await post('turn', first), 409);
@@ -204,7 +204,7 @@ arcadeTest('the final score is immutable and expiry closes even the last retry',
     const response = await post('turn', input);
     expect(response.status).toBe(200);
     turn = (await response.json()).data.turn;
-    expect(turn.score).toBe([600, 1800, 3000, 4200][round]);
+    expect(turn.score).toBe(600 + 1200 * round);
   }
   expect(turn).toMatchObject({ done: true, board: '', round: rounds, lives: 3 });
   const saved = await readRun(id);
@@ -216,6 +216,31 @@ arcadeTest('the final score is immutable and expiry closes even the last retry',
   await failure(await post('turn', input), 409);
   expect(await readRun(id)).toEqual(saved);
 });
+
+arcadeTest(
+  'the sprint leaderboard only accepts completed runs with timed lane and pose checks',
+  async () => {
+    const { turn: first, token } = await start('sprint');
+    const id = first.id;
+    const leaders = async () => (await (await get('sprint')).json()).data.leaders;
+    const initial = await leaders();
+    let turn = first;
+    for (let i = 0; i < rounds; i++) {
+      const moves = turn.board.replace(/4/g, '6');
+      const input = { id, token, round: String(i), moves };
+      if (i === 0 || i === rounds - 1) await failure(await post('turn', input), 409);
+      await ageRound(id);
+      if (i === 0) await failure(await post('turn', { ...input, moves: moves.slice(0, -1) }), 409);
+      expect(await leaders()).toEqual(initial);
+      const response = await post('turn', input);
+      expect(response.status).toBe(200);
+      turn = (await response.json()).data.turn;
+      expect(turn.done).toBe(i === rounds - 1);
+    }
+    expect(turn).toMatchObject({ game: 'sprint', round: 8, score: 21800, lives: 3 });
+    expect(await leaders()).toContainEqual({ alias: expect.any(String), score: 21800 });
+  }
+);
 
 arcadeTest(
   'public GET returns only the top ten completed, positive, visible scores in stable tie order',

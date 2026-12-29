@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Gamepad2, ChevronLeft, ChevronRight } from 'lucide-react';
-import { games, rounds } from '@naufalrf/contracts/arcade';
+import { games } from '@naufalrf/contracts/arcade';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { PageWrapper } from '@/components/layout/PageWrapper';
 import { Button } from '@/components/ui/button';
@@ -55,7 +55,7 @@ export default async function GameLogsPage({
       />
 
       <section aria-label="Game runs" className="@container space-y-4">
-        <nav aria-label="Filter by game" className="grid grid-cols-2 gap-2 @xl:flex">
+        <nav aria-label="Filter by game" className="grid grid-cols-2 gap-2 @xl:flex @xl:flex-wrap">
           {Object.entries({ '': 'All games', ...games }).map(([value, name]) => {
             const active = value === (game ?? '');
             return (
@@ -64,7 +64,7 @@ export default async function GameLogsPage({
                 href={scoresUrl(value)}
                 aria-current={active ? 'page' : undefined}
                 className={cn(
-                  'inline-flex min-h-11 items-center justify-center rounded-xl border px-2 text-center text-sm font-medium @xl:px-4',
+                  'inline-flex min-h-11 items-center justify-center rounded-xl border px-2 text-center text-sm font-medium first:col-span-2 @xl:px-4',
                   'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--teal)]',
                   active
                     ? 'border-transparent bg-[var(--teal)] text-on-accent'
@@ -94,8 +94,7 @@ export default async function GameLogsPage({
                   {run.score.toLocaleString('en-US')} pts
                 </p>
                 <p className="text-xs text-[var(--text-secondary)]">
-                  {run.status} · <span className="sr-only">Rounds played </span>
-                  {run.round}/{rounds}
+                  {run.status} · {run.round} {run.round === 1 ? 'round' : 'rounds'}
                 </p>
               </div>
               <dl className="col-span-2 text-xs leading-5 tabular-nums text-[var(--text-secondary)] @4xl:col-span-1">

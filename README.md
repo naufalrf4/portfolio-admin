@@ -18,7 +18,9 @@ Apply migration `0019_arcade_runs` before serving the new game routes. The brows
 
 Each `POST /api/v1/public/games/turn` supplies a run ID, credential, round and moves. Admin locks the run, replays the moves against its board and computes the result. An identical retry returns the last result once more without adding points. A wrong board, a different replay, an expired credential or a client-supplied score cannot change that result. These checks limit tampering. They do not prove the player solved a puzzle without help.
 
-`GET /api/v1/public/games/{rush,echo,circuit}` returns at most ten positive completed scores with public aliases. Aliases do not verify identity. Allowlisted administrators can filter runs and hide or restore eligible results under `/logs/games`. Demo access is read-only. Practice never creates a run.
+`GET /api/v1/public/games/{rush,echo,circuit,sprint}` returns at most ten positive completed scores with public aliases. Aliases do not verify identity. Allowlisted administrators can filter runs and hide or restore eligible results under `/logs/games`. Demo access is read-only. Practice never creates a run.
+
+New runs end after eight rounds or three lost lives. Skyline Sprint submits one move per obstacle. Each move encodes the current lane and whether the runner is standing, jumping or sliding. The server validates the timing and applies the same board rules as practice. Existing four-round results remain visible with their original round count.
 
 Use `ARCADE_DB_TEST=1` with `bun run test` on a separately migrated, disposable PostgreSQL database. The opt-in tests require an explicit loopback `127.0.0.1` URL and a database name beginning with `arcade_test`. Run `bun run db:verify` against the same database. Keep the rules in `packages/contracts/src/arcade.ts` synchronized with the integration repository and the 3D client.
 

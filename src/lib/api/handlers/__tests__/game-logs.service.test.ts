@@ -12,6 +12,7 @@ import { leaders } from '../game-runs.service';
 
 test('the log filter only accepts known game IDs and bounded integer pages', () => {
   expect(logs.parseGameLogQuery({ game: 'echo', page: '23' })).toEqual({ game: 'echo', page: 23 });
+  expect(logs.parseGameLogQuery({ game: 'sprint' })).toEqual({ game: 'sprint', page: 1 });
   for (const game of ['toString', '__proto__', 'unknown', ['rush', 'echo']]) {
     expect(logs.parseGameLogQuery({ game }).game).toBeUndefined();
   }
