@@ -58,8 +58,10 @@ export function flip(board: string, cell: number) {
 
 export function boardFor(game: Game, round: number, pick: (max: number) => number) {
   if (game === 'sprint') {
+    const course = sprintCourses[round];
+    if (course === undefined) throw new RangeError('Round outside the Sprint course');
     const swap = pick(2);
-    return sprintCourses[round]
+    return course
       .replace(/x/g, () => (pick(2) ? '0' : '2'))
       .replace(/j/g, swap ? '4' : '3')
       .replace(/s/g, swap ? '3' : '4');
@@ -109,7 +111,7 @@ export function evaluateTurn(turn: Turn, moves: string) {
     if (board.length !== count || moves.length > count || (!sprint && /[^0-2]/.test(moves))) return;
     for (let i = 0; i < moves.length; i++) {
       if (!lives) return;
-      if (sprint ? sprintHit(board[i], Number(moves[i])) : moves[i] === board[i]) {
+      if (sprint ? sprintHit(board.charAt(i), Number(moves[i])) : moves[i] === board[i]) {
         streak = Math.min(4, streak + 1);
         score += 100 * streak;
       } else {
