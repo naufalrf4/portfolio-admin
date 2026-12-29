@@ -1,7 +1,8 @@
 'use client';
 
 import { useState } from 'react';
-import { ScrollText, SlidersHorizontal, Table as TableIcon } from 'lucide-react';
+import Link from 'next/link';
+import { Gamepad2, ScrollText, SlidersHorizontal, Table as TableIcon } from 'lucide-react';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { PageWrapper } from '@/components/layout/PageWrapper';
 import { Button } from '@/components/ui/button';
@@ -90,6 +91,10 @@ export function LogsPageContent() {
           </div>
         }
       />
+
+      <Button asChild variant="outline" className="rounded-xl px-4">
+        <Link href="/logs/games"><Gamepad2 aria-hidden="true" />Game scores</Link>
+      </Button>
 
       {activeTab === 'logs' ? (
         <div className="flex flex-col gap-4">
