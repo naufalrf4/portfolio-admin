@@ -1,3 +1,4 @@
+import { publicSignInCallback } from '@/lib/guestbook-callback';
 import { redirect } from 'next/navigation';
 import { safeAuth, isDemoAuthEnabled } from '@/lib/auth';
 import { SignInForm } from '@/app/auth/signin/sign-in-form';
@@ -8,16 +9,12 @@ interface PublicGuestbookSignInPageProps {
   searchParams: Promise<{ callbackUrl?: string }>;
 }
 
-function normalizePublicCallbackUrl(callbackUrl: string | undefined): string {
-  return callbackUrl && callbackUrl.startsWith('/') ? callbackUrl : '/';
-}
-
 export default async function PublicGuestbookSignInPage({
   searchParams,
 }: PublicGuestbookSignInPageProps) {
   const session = await safeAuth();
   const params = await searchParams;
-  const callbackUrl = normalizePublicCallbackUrl(params.callbackUrl);
+  const callbackUrl = publicSignInCallback(params.callbackUrl);
 
   if (session?.user) {
     redirect(callbackUrl);

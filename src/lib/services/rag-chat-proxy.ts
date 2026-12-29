@@ -1,3 +1,4 @@
+import { readBoundedBody } from '@/lib/api/read-bounded-body';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getSubmissionContext } from '@/lib/api/submission-context';
@@ -28,36 +29,6 @@ function jsonError(message: string, status: number, code: string, headers?: Reco
   return response;
 }
 
-async function readBoundedBody(request: Request): Promise<string | null> {
-  const reader = request.body?.getReader();
-  if (!reader) return '';
-
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-
-    totalBytes += value.byteLength;
-    if (totalBytes > MAX_REQUEST_BYTES) {
-      await reader.cancel();
-      return null;
-    }
-
-    chunks.push(value);
-  }
-
-  const body = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-
-  return new TextDecoder().decode(body);
-}
-
 export async function proxyRagChatRequest(request: NextRequest, path: RagChatPath) {
   const submissionContext = getSubmissionContext(request);
   const rateLimit = checkRateLimit(
@@ -83,7 +54,7 @@ export async function proxyRagChatRequest(request: NextRequest, path: RagChatPat
 
   let body: string | null;
   try {
-    body = await readBoundedBody(request);
+    body = await readBoundedBody(request, MAX_REQUEST_BYTES);
   } catch {
     return jsonError('Invalid request body.', 400, 'INVALID_CHAT_REQUEST', rateLimitHeaders);
   }

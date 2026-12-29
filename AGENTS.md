@@ -13,3 +13,5 @@ This version has breaking changes — APIs, conventions, and file structure may 
 This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
 
 <!-- END:nextjs-agent-rules -->
+
+Keep the 3D guestbook on the single-use S256 flow at `/api/v1/public/auth/3d`. Only the original Public site uses the legacy callback. Preserve the fixed redirect, short expiry, atomic redemption and signed-subject identity check. See README for the isolated database test.
