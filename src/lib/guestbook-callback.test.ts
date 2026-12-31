@@ -1,43 +1,43 @@
 import { describe, expect, test } from 'bun:test';
-import { publicGuestbookReturn, publicSignInCallback } from './guestbook-callback';
+import { guestbookOrigin, publicSignInCallback } from './guestbook-callback';
 import { readBoundedBody } from './api/read-bounded-body';
+import { GET as legacy } from '../app/api/v1/public/auth/complete/route';
+
+const state = 's'.repeat(43);
+const proof = 'c'.repeat(43);
+const query = `?state=${state}&code_challenge=${proof}&code_challenge_method=S256`;
+const endpoint = '/api/v1/public/auth/portfolio';
 
 describe('guestbook redirect boundaries', () => {
-  test('Public keeps its own fragment, 3D can only use the separate code flow', () => {
-    const main = 'https://naufalrf.net/#guestbook';
-    const legacy = '/api/v1/public/auth/complete?returnTo=' + encodeURIComponent(main);
-    const proof =
-      '/api/v1/public/auth/3d?state=test&code_challenge=test&code_challenge_method=S256';
-    expect(publicGuestbookReturn(main)?.href).toBe(main);
-    expect(publicSignInCallback(legacy)).toBe(legacy);
-    expect(publicSignInCallback(proof)).toBe(proof);
-    for (const value of [
-      null,
-      '',
-      '//invalid.example',
-      'https://naufalrf.net.invalid.example/',
-      'https://name@naufalrf.net/',
-      'https://3d.naufalrf.net/api/auth/callback',
-      'https://links.naufalrf.net',
-      'http://naufalrf.net',
-      'https://naufalrf.net:444/',
-      'javascript:alert(1)',
-    ]) {
-      expect(publicGuestbookReturn(value)).toBeNull();
+  test('only the two exact S256 Admin callbacks survive sign-in', () => {
+    for (const path of [endpoint, '/api/v1/public/auth/3d']) {
+      const valid = path + query;
+      expect(publicSignInCallback(valid)).toBe(valid);
+      for (const invalid of [
+        path,
+        valid + '#fragment',
+        valid + '&state=' + state,
+        valid + '&guestbook_token=secret',
+        valid + '&returnTo=https://bad.invalid/',
+        valid.replace('S256', 'plain'),
+        valid.replace(proof, 'wrong'),
+        path + '/next' + query,
+        '//bad.invalid' + valid,
+        '/\\bad.invalid' + valid,
+        'https://bad.invalid' + valid,
+      ])
+        expect(publicSignInCallback(invalid)).toBe('/');
     }
+    for (const invalid of [undefined, '/dashboard', '/api/v1/public/auth/complete' + query])
+      expect(publicSignInCallback(invalid)).toBe('/');
   });
-  test('public sign-in only returns to the two Admin routes', () => {
-    for (const value of [
-      undefined,
-      '/dashboard',
-      '//invalid.example/api/v1/public/auth/3d',
-      '/\\invalid.example/api/v1/public/auth/complete',
-      'https://invalid.example',
-      '/api/v1/public/auth/3d#fragment',
-      '/api/v1/public/auth/3d/next',
-    ]) {
-      expect(publicSignInCallback(value)).toBe('/');
-    }
+  test('legacy sessions can only return to a clean guestbook URL', () => {
+    const result = legacy();
+    expect(result.status).toBe(303);
+    expect(result.headers.get('Location')).toBe(guestbookOrigin() + '/guestbook');
+    expect(result.headers.get('Referrer-Policy')).toBe('no-referrer');
+    expect(result.headers.get('Cache-Control')).toContain('no-store');
+    expect(result.headers.has('Set-Cookie')).toBe(false);
   });
   test('the JSON reader enforces byte length even without Content-Length', async () => {
     const request = () =>

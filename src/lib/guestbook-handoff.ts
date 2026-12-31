@@ -2,40 +2,65 @@ import { createHash, randomBytes } from 'node:crypto';
 import { and, eq, gt, like, lte } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { users, verificationTokens } from '@/lib/db/schema';
-import { createGuestbookToken } from '@/lib/guestbook-token';
+import { createGuestbookToken, type GuestbookAudience } from '@/lib/guestbook-token';
 
-const namespace = 'guestbook:3d:';
-const inScope = like(verificationTokens.identifier, namespace + '%');
+const namespaces = { '3d-astro': 'guestbook:3d:', 'public-astro': 'guestbook:public:' };
 const digest = (value: string) => createHash('sha256').update(value).digest('base64url');
 
-// Store a digest bound to the PKCE challenge and browser state. Neither the
-// callback code alone nor a wrong verifier can consume the legitimate grant.
-function lookup(code: string, challenge: string, state: string) {
+function lookup(namespace: string, code: string, challenge: string, state: string) {
   return digest([namespace, code, challenge, state].join('.'));
 }
 
-export async function issueGuestbookCode(userId: string, challenge: string, state: string) {
+export async function issueGuestbookCode(
+  audience: GuestbookAudience,
+  userId: string,
+  challenge: string,
+  state: string
+) {
+  const namespace = namespaces[audience];
   const code = randomBytes(32).toString('base64url');
   const now = Date.now();
   await db
     .delete(verificationTokens)
-    .where(and(inScope, lte(verificationTokens.expires, new Date(now).toISOString())));
-  await db.insert(verificationTokens).values({
-    identifier: namespace + userId,
-    token: lookup(code, challenge, state),
-    expires: new Date(now + 90_000).toISOString(),
-  });
+    .where(
+      and(
+        like(verificationTokens.identifier, namespace + '%'),
+        lte(verificationTokens.expires, new Date(now).toISOString())
+      )
+    );
+  const grants = [
+    {
+      identifier: namespace + userId,
+      token: lookup(namespace, code, challenge, state),
+      expires: new Date(now + 90_000).toISOString(),
+    },
+  ];
+  if (audience === 'public-astro') {
+    // One INSERT reserves the state through the browser flow's lifetime, even after redemption.
+    grants.push({
+      identifier: namespace + 'state',
+      token: digest(namespace + 'state.' + state),
+      expires: new Date(now + 600_000).toISOString(),
+    });
+  }
+  await db.insert(verificationTokens).values(grants);
   return code;
 }
 
-export async function exchangeGuestbookCode(code: string, verifier: string, state: string) {
+export async function exchangeGuestbookCode(
+  audience: GuestbookAudience,
+  code: string,
+  verifier: string,
+  state: string
+) {
+  const namespace = namespaces[audience];
   // DELETE RETURNING is the one-use boundary, including across concurrent replicas.
   const [claim] = await db
     .delete(verificationTokens)
     .where(
       and(
-        inScope,
-        eq(verificationTokens.token, lookup(code, digest(verifier), state)),
+        like(verificationTokens.identifier, namespace + '%'),
+        eq(verificationTokens.token, lookup(namespace, code, digest(verifier), state)),
         gt(verificationTokens.expires, new Date().toISOString())
       )
     )
@@ -48,5 +73,5 @@ export async function exchangeGuestbookCode(code: string, verifier: string, stat
     .where(eq(users.id, claim.identifier.slice(namespace.length)))
     .limit(1);
   if (!user) return null;
-  return createGuestbookToken(user);
+  return createGuestbookToken({ ...user, audience });
 }

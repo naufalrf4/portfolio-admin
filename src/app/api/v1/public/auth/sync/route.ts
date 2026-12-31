@@ -57,7 +57,10 @@ export async function POST(request: NextRequest) {
       return validationErrorResponse(parsed.error.flatten().fieldErrors);
     }
 
-    const identity = await verifyGuestbookToken(parsed.data.guestbookToken);
+    const identity = await verifyGuestbookToken(
+      parsed.data.guestbookToken,
+      submissionContext.metadata.sourceApp
+    );
     if (!identity) {
       const response = unauthorizedResponse('Guestbook sign-in expired. Please sign in again.');
       Object.entries(rateLimitHeaders).forEach(([key, value]) => response.headers.set(key, value));

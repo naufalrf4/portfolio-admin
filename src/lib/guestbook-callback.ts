@@ -1,32 +1,32 @@
-// Public still expects the legacy handoff. Never use that protocol for another app.
-export function publicGuestbookReturn(value: string | null): URL | null {
-  if (!value || value.length > 2048) return null;
-  try {
-    const url = new URL(value);
-    if (url.username || url.password) return null;
-    if (url.origin === 'https://naufalrf.net' || url.origin === 'https://www.naufalrf.net')
-      return url;
-    const localAdmin = /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?\/?$/.test(
-      process.env.NEXTAUTH_URL || ''
-    );
-    if (localAdmin && ['http://localhost:3000', 'http://127.0.0.1:3000'].includes(url.origin))
-      return url;
-  } catch {
-    return null;
-  }
-  return null;
+import { z } from 'zod';
+
+export const guestbookNonce = z.string().regex(/^[a-zA-Z0-9_-]{43}$/);
+const authorization = z.strictObject({
+  code_challenge: guestbookNonce,
+  state: guestbookNonce,
+  code_challenge_method: z.literal('S256'),
+});
+
+export function guestbookAuthorization(params: URLSearchParams) {
+  if (params.size !== 3) return null;
+  const parsed = authorization.safeParse(Object.fromEntries(params));
+  return parsed.success ? parsed.data : null;
+}
+
+const callbackPaths = new Set(['/api/v1/public/auth/3d', '/api/v1/public/auth/portfolio']);
+
+export function guestbookOrigin() {
+  const local = /^http:\/\/(localhost|127\.0\.0\.1):3001\/?$/.exec(process.env.NEXTAUTH_URL ?? '');
+  return local ? `http://${local[1]}:3000` : 'https://naufalrf.net';
 }
 
 export function publicSignInCallback(value?: string): string {
-  if (!value || typeof value !== 'string' || !value.startsWith('/')) return '/';
+  if (typeof value !== 'string' || !value.startsWith('/') || value.length > 512) return '/';
   const base = 'https://admin.naufalrf.net';
   try {
     const url = new URL(value, base);
     if (url.origin !== base || url.hash || url.username || url.password) return '/';
-    if (
-      url.pathname === '/api/v1/public/auth/complete' ||
-      url.pathname === '/api/v1/public/auth/3d'
-    ) {
+    if (callbackPaths.has(url.pathname) && guestbookAuthorization(url.searchParams)) {
       return url.pathname + url.search;
     }
   } catch {

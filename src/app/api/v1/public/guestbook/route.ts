@@ -107,7 +107,10 @@ export async function POST(request: NextRequest) {
       return response;
     }
 
-    const guestbookIdentity = await verifyGuestbookToken(guestbookToken);
+    const guestbookIdentity = await verifyGuestbookToken(
+      guestbookToken,
+      submissionContext.metadata.sourceApp
+    );
 
     if (!guestbookIdentity) {
       const response = unauthorizedResponse('Guestbook sign-in expired. Please sign in again.');
